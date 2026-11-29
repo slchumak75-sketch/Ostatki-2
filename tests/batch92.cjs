@@ -16,7 +16,7 @@ const items=[
  mk(21,'001','111','Краска белая 1л','Мир',10,5,full),
  mk(22,'001','111','Краска бел 1л','Мир',6,3,full),       // штрихкод+артикул равны → «ОК» (штрихкод)
  mk(23,'002','222','Эмаль белая 1л','Мир',4,2,full),
- mk(24,'002','333','Эмаль белая 1л','Мир',3,7,full),      // штрихкоды разные → не «ОК», 99%
+ mk(24,'002','333','Эмаль белая 1л','Мир',3,7,full),      // артикул равен, штрихкод разный → «Противоречие»
  mk(25,'','','Лак паркетный 1л','Мир',8,4,full),
  mk(26,'','','Лак паркетный 1л','Мир',9,6,full),          // сравнивать нечего → название → «ОК»
  mk(27,'005','','Шпатлевка финишная 1кг','Мир',5,2,full),
@@ -52,8 +52,8 @@ const pairRow=(needle)=>[...d.querySelectorAll('#dupResults tbody tr')].find(tr=
  d.getElementById('btnDuplicates').click();await tick();
  assert.match(pairRow('111').lastElementChild.textContent,/ОК/,'Б92: равный штрихкод — «ОК»');
  assert.match(pairRow('111').lastElementChild.textContent,/штрихкод/,'Б92: основание — штрихкод');
- assert.match(pairRow('222').lastElementChild.textContent,/99%/,'Б92: разные штрихкоды при одинаковом названии — 99%');
- assert.ok(!/ОК/.test(pairRow('222').lastElementChild.textContent),'Б92: разные штрихкоды — без «ОК»');
+ assert.match(pairRow('222').lastElementChild.textContent,/Противоречие/,'Б93: артикул совпал, штрихкод разный — «Противоречие»');
+ assert.match(pairRow('222').lastElementChild.textContent,/артикул совпал, штрихкод разный/,'Б93: причина противоречия подписана');
  assert.match(pairRow('Лак паркетный 1л').lastElementChild.textContent,/ОК/,'Б92: сравнивать нечего — название даёт «ОК»');
  assert.match(pairRow('Лак паркетный 1л').lastElementChild.textContent,/наименование/,'Б92: основание — наименование');
  assert.match(pairRow('Шпатлевка финишная 1кг').lastElementChild.textContent,/ОК/,'Б92: равный артикул — «ОК»');
