@@ -29,7 +29,7 @@ var embeddedWeb embed.FS
 
 // uiTheme — дизайн интерфейса, вшитый в сборку. Батч-48/52: дизайн
 // вшивается в сборку при отдаче index.html; с батча-52 вариант один —
-// «Острова+» (макет №6, релиз variant-7.34; индекс релиза растёт с каждой публикацией, батч-90). Значение переопределяется:
+// «Острова+» (макет №6, релиз variant-7.35; индекс релиза растёт с каждой публикацией, батч-91). Значение переопределяется:
 //   -ldflags "-H=windowsgui -X internal/server.uiTheme=islands"
 // Доступное значение: islands (warm — только fallback-токены :root).
 var uiTheme = "warm"
@@ -387,6 +387,7 @@ func (s *AppServer) Handler() http.Handler {
 	mux.HandleFunc("/api/export/supplier-order", s.handleExportSingleSupplierOrderXLSX)
 	mux.HandleFunc("/api/export/staryo", s.handleExportStaryoXLSX)
 	mux.HandleFunc("/api/export/radar", s.handleExportRadar)
+	mux.HandleFunc("/api/export/scan-table", s.handleExportScanTable)
 	mux.HandleFunc("/api/heartbeat", s.handleHeartbeat)
 	mux.HandleFunc("/api/client-detach", s.handleClientDetach)
 	mux.HandleFunc("/api/shutdown", s.handleShutdown)
