@@ -3396,6 +3396,159 @@
     el('btnCloseMailSend').addEventListener('click', () => el('mailSendModal').classList.add('hidden'));
     el('btnMailSendCancel').addEventListener('click', () => el('mailSendModal').classList.add('hidden'));
 
+    // Б90: «Задвоенный товар» и «Неактуальный товар» — анализ текущей ведомости.
+    const scanStore = {
+      get(key, def) { try { const v = Number(localStorage.getItem(key)); return Number.isFinite(v) && v > 0 ? v : def; } catch (_) { return def; } },
+      set(key, val) { try { localStorage.setItem(key, String(val)); } catch (_) {} },
+    };
+    let dupThreshold = Math.min(100, Math.max(50, scanStore.get('ostatki.dupThreshold.v1', 85)));
+    let staleMonthsSetting = Math.min(36, Math.max(1, scanStore.get('ostatki.staleMonths.v1', 6)));
+    let staleCmpMap = null;
+
+    function findDuplicatePairs(threshold) {
+      // Только товар с продажами за последние 12 месяцев (просьба пользователя).
+      const items = (state.report?.items || []).filter(it => Number(it.sumSalesLast12M) > 0);
+      const byWh = new Map();
+      for (const it of items) {
+        const wh = it.warehouse || '';
+        if (!byWh.has(wh)) byWh.set(wh, []);
+        byWh.get(wh).push(it);
+      }
+      const pairs = [];
+      const seen = new Set();
+      const addPair = (a, b, kind, score) => {
+        const key = a.excelRow < b.excelRow ? a.excelRow + '|' + b.excelRow : b.excelRow + '|' + a.excelRow;
+        if (seen.has(key)) return;
+        seen.add(key);
+        pairs.push({ a, b, kind, score });
+      };
+      const norm = v => String(v || '').trim().toLowerCase();
+      for (const list of byWh.values()) {
+        const exact = (keyFn, kind) => {
+          const m = new Map();
+          for (const it of list) { const k = keyFn(it); if (!k) continue; if (!m.has(k)) m.set(k, []); m.get(k).push(it); }
+          for (const g of m.values()) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) addPair(g[i], g[j], kind, 100);
+        };
+        exact(it => norm(it.sku), 'артикул');
+        exact(it => norm(it.barcode), 'штрихкод');
+        exact(it => norm(it.name), 'наименование');
+        // Похожие названия: кандидаты — пары с общими словами в названии.
+        const sigByRow = new Map(list.map(it => [it.excelRow, stockNameSignature(it.name)]));
+        const tokenBuckets = new Map();
+        for (const it of list) {
+          for (const tok of sigByRow.get(it.excelRow).tokens) {
+            if (!tokenBuckets.has(tok)) tokenBuckets.set(tok, []);
+            tokenBuckets.get(tok).push(it);
+          }
+        }
+        for (const g of tokenBuckets.values()) {
+          if (g.length < 2 || g.length > 300) continue;
+          for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
+            const sc = stockNameScore(sigByRow.get(g[i].excelRow), sigByRow.get(g[j].excelRow));
+            if (sc >= threshold) addPair(g[i], g[j], sc >= 100 ? 'наименование' : 'название', sc);
+          }
+        }
+      }
+      pairs.sort((x, y) => (y.score - x.score) || String(x.a.warehouse).localeCompare(String(y.a.warehouse), 'ru') || String(x.a.name).localeCompare(String(y.a.name), 'ru'));
+      return pairs;
+    }
+
+    function renderDuplicates() {
+      const box = el('dupResults');
+      if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('dupCount').textContent = ''; return; }
+      const pairs = findDuplicatePairs(dupThreshold);
+      el('dupCount').textContent = pairs.length ? `Найдено пар: ${pairs.length}${pairs.length > 300 ? ' (показаны первые 300)' : ''}` : 'Пар не найдено';
+      if (!pairs.length) { box.innerHTML = '<div class="scan-empty">Задвоенного товара не найдено. Попробуйте снизить порог совпадения.</div>'; return; }
+      const rowHtml = (it, pairNo, matchCell, alt, first) => `<tr class="${alt ? 'scan-pair-alt' : ''}${first ? ' scan-pair-first' : ''}">${first ? `<td rowspan="2">${pairNo}</td>` : ''}<td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.barcode || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(it.sumSalesLast12M)}</td>${first ? `<td rowspan="2">${matchCell}</td>` : ''}</tr>`;
+      const parts = ['<table class="scan-table"><thead><tr><th>Пара</th><th>Склад</th><th>Артикул</th><th>Штрихкод</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 12 мес</th><th>Совпадение</th></tr></thead><tbody>'];
+      pairs.slice(0, 300).forEach((pr, i) => {
+        const matchCell = pr.score >= 100 ? `<span class="match-ok">ОК</span><div class="match-kind">${esc(pr.kind)}</div>` : `<span class="match-pct">${pr.score}%</span><div class="match-kind">название</div>`;
+        parts.push(rowHtml(pr.a, i + 1, matchCell, i % 2 === 1, true));
+        parts.push(rowHtml(pr.b, i + 1, matchCell, i % 2 === 1, false));
+      });
+      parts.push('</tbody></table>');
+      box.innerHTML = parts.join('');
+    }
+
+    function findStaleProducts(monthsX) {
+      const periods = state.report?.periods || [];
+      const out = [];
+      for (const it of state.report?.items || []) {
+        if (!(Number(it.closingStock) > 0)) continue;
+        const sales = it.monthlySales || [];
+        if (!sales.length) continue;
+        let silent = 0;
+        for (let i = sales.length - 1; i >= 0; i--) { if (Number(sales[i]) > 0) break; silent++; }
+        if (silent < monthsX) continue;
+        const lastSaleIdx = sales.length - 1 - silent;
+        if (lastSaleIdx < 0) continue; // ещё ни разу не продавался — новый товар
+        if (staleCmpMap) {
+          const row = staleCmpMap.get(it.excelRow);
+          if (row && (row.isNew || row.stockIncreased)) continue; // новый / остаток вырос (по эталону)
+        }
+        out.push({ it, silent, lastSaleIdx });
+      }
+      out.sort((x, y) => (y.silent - x.silent) || (Number(y.it.closingStock) - Number(x.it.closingStock)));
+      return { rows: out, periods };
+    }
+
+    function renderStale() {
+      const box = el('staleResults');
+      if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('staleCount').textContent = ''; return; }
+      const { rows, periods } = findStaleProducts(staleMonthsSetting);
+      el('staleCount').textContent = rows.length ? `Найдено: ${rows.length}${rows.length > 500 ? ' (показаны первые 500)' : ''}` : 'Ничего не найдено';
+      el('staleSub').textContent = `Товар с остатком, который не продавался указанное число месяцев. Новый товар (ещё ни разу не продавался) не показывается.${staleCmpMap ? ' По загруженному эталону также исключён товар, чей остаток вырос.' : ' Загрузите эталон, чтобы также исключать товар с выросшим остатком.'}`;
+      if (!rows.length) { box.innerHTML = '<div class="scan-empty">Неактуального товара нет: всё с остатком продавалось в этот срок.</div>'; return; }
+      const parts = ['<table class="scan-table"><thead><tr><th>Склад</th><th>Артикул</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 12 мес</th><th>Последняя продажа</th><th class="num">Месяцев без продаж</th></tr></thead><tbody>'];
+      for (const r of rows.slice(0, 500)) {
+        const it = r.it;
+        parts.push(`<tr><td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(it.sumSalesLast12M)}</td><td>${esc(periods[r.lastSaleIdx]?.label || '')}</td><td class="num">${r.silent}</td></tr>`);
+      }
+      parts.push('</tbody></table>');
+      box.innerHTML = parts.join('');
+    }
+
+    function readDupThreshold() {
+      const v = Math.round(Number(String(el('dupThreshold').value).replace(',', '.')) || 0);
+      dupThreshold = Math.min(100, Math.max(50, v || 85));
+      el('dupThreshold').value = String(dupThreshold);
+      scanStore.set('ostatki.dupThreshold.v1', dupThreshold);
+    }
+    function readStaleMonths() {
+      const v = Math.round(Number(String(el('staleMonths').value).replace(',', '.')) || 0);
+      staleMonthsSetting = Math.min(36, Math.max(1, v || 6));
+      el('staleMonths').value = String(staleMonthsSetting);
+      scanStore.set('ostatki.staleMonths.v1', staleMonthsSetting);
+    }
+    el('btnDuplicates')?.addEventListener('click', () => {
+      if (!state.report) { showToast('Сначала загрузите ведомость'); return; }
+      el('dupThreshold').value = String(dupThreshold);
+      el('dupModal').classList.remove('hidden');
+      renderDuplicates();
+    });
+    el('btnDupRescan')?.addEventListener('click', () => { readDupThreshold(); renderDuplicates(); });
+    el('dupThreshold')?.addEventListener('change', () => { readDupThreshold(); renderDuplicates(); });
+    el('btnCloseDup')?.addEventListener('click', () => el('dupModal').classList.add('hidden'));
+    el('btnDupOk')?.addEventListener('click', () => el('dupModal').classList.add('hidden'));
+    el('btnStaleProducts')?.addEventListener('click', async () => {
+      if (!state.report) { showToast('Сначала загрузите ведомость'); return; }
+      el('staleMonths').value = String(staleMonthsSetting);
+      el('staleModal').classList.remove('hidden');
+      staleCmpMap = null;
+      renderStale();
+      if (etalonLoaded) {
+        try {
+          const data = await apiGet('api/etalon/compare');
+          staleCmpMap = new Map((data.rows || []).map(r => [Number(r.excelRow), r]));
+          renderStale();
+        } catch (_) { staleCmpMap = null; }
+      }
+    });
+    el('btnStaleRescan')?.addEventListener('click', () => { readStaleMonths(); renderStale(); });
+    el('staleMonths')?.addEventListener('change', () => { readStaleMonths(); renderStale(); });
+    el('btnCloseStale')?.addEventListener('click', () => el('staleModal').classList.add('hidden'));
+    el('btnStaleOk')?.addEventListener('click', () => el('staleModal').classList.add('hidden'));
+
     el('btnLoadEtalon').addEventListener('click',()=>el('etalonFileInput').click());
     el('etalonFileInput').addEventListener('change',async e=>{
       const file=e.target.files?.[0];if(!file)return;

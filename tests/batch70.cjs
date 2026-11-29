@@ -23,8 +23,9 @@ const tick=()=>new Promise(r=>setTimeout(r,60));
  await tick();
  // Кнопки рядом с «Конфигурация».
  const cfg=d.getElementById('btnConfigurePanel');
- assert.equal(cfg.nextElementSibling.id,'btnSavePaths','Б70: «Указать путь сохранения» рядом с «Конфигурация»');
- assert.equal(cfg.nextElementSibling.nextElementSibling.id,'btnMailSettings','Б70: «Настройка почты» рядом с «Конфигурация»');
+ assert.equal(cfg.nextElementSibling.id,'btnDuplicates','Б90: «Задвоенный товар» рядом с «Конфигурация»');
+ assert.equal(cfg.nextElementSibling.nextElementSibling.id,'btnStaleProducts','Б90: «Неактуальный товар» рядом с «Конфигурация»');
+ assert.equal(d.getElementById('btnSavePaths').previousElementSibling.id,'btnStaleProducts','Б70: «Указать путь сохранения» и «Настройка почты» на месте');
  // Пути сохранения: подставляются действующие, сохраняются обе папки.
  d.getElementById('btnSavePaths').click();await tick();
  assert.ok(!d.getElementById('savePathsModal').classList.contains('hidden'));

@@ -3097,3 +3097,20 @@ input[type="number"]:focus-visible { outline: none; box-shadow: none; }
 .path-row { display: flex; gap: 8px; align-items: center; }
 .path-row input { flex: 1 1 0; min-width: 0; width: auto; }
 #mailTestResult { align-self: center; }
+
+/* Б90: окна «Задвоенный товар» и «Неактуальный товар». */
+.scan-modal-card { max-height: calc(100vh - 36px); }
+.scan-controls { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
+.scan-field { display: block; font-size: 12px; font-weight: 600; color: var(--text); }
+.scan-field input { display: block; width: 110px; margin-top: 4px; box-sizing: border-box; }
+.scan-results { overflow: auto; min-height: 60px; max-height: 56vh; border: 1px solid var(--border-strong); border-radius: 8px; }
+.scan-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.scan-table th { position: sticky; top: 0; background: var(--surface-2, #f3efe8); text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border-strong); z-index: 1; }
+.scan-table td { padding: 5px 8px; border-bottom: 1px solid var(--border, #e5ded2); vertical-align: top; }
+.scan-table .num { text-align: right; white-space: nowrap; }
+.scan-pair-alt td { background: rgba(180, 140, 60, 0.07); }
+.scan-pair-first td { border-top: 2px solid var(--border-strong); }
+.match-ok { color: #1d7a3a; font-weight: 700; }
+.match-kind { color: var(--text-muted); font-size: 10px; }
+.match-pct { font-weight: 700; }
+.scan-empty { padding: 18px; color: var(--text-muted); text-align: center; }
