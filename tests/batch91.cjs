@@ -12,13 +12,13 @@ const periods=Array.from({length:12},(_,i)=>({label:`2026-${String(i+1).padStart
 const mk=(excelRow,sku,barcode,name,warehouse,sum12,closingStock,monthlySales)=>({excelRow,sku,barcode,name,warehouse,group:'Группа',supplier:'Поставщик',closingStock,sumSalesLast12M:sum12,salesSegment:3,purchasePrice:2,monthlySales,autoOrderQty:0,finalOrderQty:0,manualOverride:null});
 const quiet=Array(12).fill(0);
 const items=[
- mk(8,'100','4600001','Клей Titebond 500мл','Мир',10,5,Array(12).fill(1)),  // бренд латиницей: подпись как у 9
- mk(9,'101','4600002','Клей UHU 500мл','Мир',6,3,Array(12).fill(1)),        // название ОТЛИЧАЕТСЯ — не «ОК»
- mk(10,'102','4600003','Краска белая 1л','Мир',4,2,Array(12).fill(1)),
- mk(11,'103','4600004','Краска бел 1л','Мир',3,7,Array(12).fill(1)),         // «бел»/«белая» — не полное совпадение
- mk(12,'200','4600010','Грунтовка глубокая 5л','Мир',8,4,Array(12).fill(1)),
- mk(13,'201','4600011','Грунтовка глубокая 5л','Мир',9,6,Array(12).fill(1)), // название совпало целиком — «ОК»
- mk(16,'300','4600020','Краска белая матовая 1л','Мир',5,2,Array(12).fill(1)), // похожа на 10/11 на 80%
+ mk(8,'','','Клей Titebond 500мл','Мир',10,5,Array(12).fill(1)),  // бренд латиницей: подпись как у 9
+ mk(9,'','','Клей UHU 500мл','Мир',6,3,Array(12).fill(1)),        // название ОТЛИЧАЕТСЯ — не «ОК»
+ mk(10,'','','Краска белая 1л','Мир',4,2,Array(12).fill(1)),
+ mk(11,'','','Краска бел 1л','Мир',3,7,Array(12).fill(1)),         // «бел»/«белая» — не полное совпадение
+ mk(12,'','','Грунтовка глубокая 5л','Мир',8,4,Array(12).fill(1)),
+ mk(13,'','','Грунтовка глубокая 5л','Мир',9,6,Array(12).fill(1)), // название совпало целиком — «ОК»
+ mk(16,'','','Краска белая матовая 1л','Мир',5,2,Array(12).fill(1)), // похожа на 10/11 на 80%
  mk(14,'007','777','Гвозди 100мм','Мир',10,40,[5,5,0,0,0,0,0,0,0,0,0,0]),    // неактуальный: молчит 10 мес
  mk(15,'008','888','Шурупы 50мм','Мир',0,25,quiet),                            // новый
 ];
@@ -48,8 +48,8 @@ const rowsText=(id)=>[...d.querySelectorAll(`#${id} tr`)].map(tr=>tr.textContent
  let txt=rowsText('dupResults').join(' ');
  assert.ok(txt.includes('Грунтовка глубокая 5л'),'Б91: точная пара по названию показана');
  const gruntRow=[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes('Грунтовка'));
- assert.match(gruntRow.lastElementChild.textContent,/99%/,'Б92: названия одинаковы, но артикул и штрихкод разные — 99%, не «ОК»');
- assert.ok(!/ОК/.test(gruntRow.lastElementChild.textContent),'Б92: при разных артикулах «ОК» не бывает');
+ assert.match(gruntRow.lastElementChild.textContent,/ОК/,'Б93: ключей для сравнения нет, названия одинаковы — «ОК»');
+ assert.match(gruntRow.lastElementChild.textContent,/наименование/,'Б93: основание — наименование');
  assert.ok(!txt.includes('Titebond'),'Б92: пара на 58% скрыта при пороге 85');
  assert.ok(!txt.includes('матовая'),'Б92: пара на 65% скрыта при пороге 85');
  // Живое обновление по событию input (без change и без кнопки).
