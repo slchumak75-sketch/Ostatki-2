@@ -3404,6 +3404,35 @@
     let dupThreshold = Math.min(100, Math.max(50, scanStore.get('ostatki.dupThreshold.v1', 85)));
     let staleMonthsSetting = Math.min(36, Math.max(1, scanStore.get('ostatki.staleMonths.v1', 6)));
     let staleCmpMap = null;
+    let lastDupShown = [];
+    let lastStaleShown = [];
+
+    // Б91: галочка «неактуальный» в этих таблицах — та же отметка «+», что в
+    // главной таблице (птичка в столбце «+»): подсказка по товару становится
+    // 0, включённая кнопка «Актуально» товар скрывает, отметка сохраняется.
+    function scanMarkCell(it) {
+      const checked = state.staryoRows.has(it.excelRow) ? ' checked' : '';
+      return `<td class="scan-mark"><input type="checkbox" data-scan-mark="${it.excelRow}"${checked} title="Отметить товар неактуальным (отметка «+», как в главной таблице)" /></td>`;
+    }
+    function setScanProductMarked(item, checked) {
+      const key = propertyKey(item);
+      if (checked) { markStocks[key] = Number(item.closingStock) || 0; state.staryoRows.add(item.excelRow); }
+      else { delete markStocks[key]; state.staryoRows.delete(item.excelRow); }
+      rememberNomenclatureProperties([item]);
+      recomputeReportSummaries(state.report);
+      renderKPIs(state.report);
+      syncProperties().catch(err => showToast(err.message));
+      renderTable();
+      showToast(checked ? 'Товар отмечен неактуальным (отметка «+»)' : 'Отметка «неактуальный» снята');
+    }
+    function bindScanMarks(box) {
+      box.addEventListener('change', (e) => {
+        const chk = e.target.closest('input[data-scan-mark]');
+        if (!chk) return;
+        const item = state.rowMap.get(Number(chk.dataset.scanMark));
+        if (item) setScanProductMarked(item, chk.checked);
+      });
+    }
 
     function findDuplicatePairs(threshold) {
       // Только товар с продажами за последние 12 месяцев (просьба пользователя).
@@ -3423,6 +3452,10 @@
         pairs.push({ a, b, kind, score });
       };
       const norm = v => String(v || '').trim().toLowerCase();
+      const normBarcode = v => String(v || '').replace(/\s+/g, '').toLowerCase();
+      // Б91: «ОК» — только за НАСТОЯЩЕЕ полное совпадение: наименование
+      // сравнивается строго (без «подписи» — порядка слов, брендов и сокращений).
+      const normName = v => String(v || '').normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
       for (const list of byWh.values()) {
         const exact = (keyFn, kind) => {
           const m = new Map();
@@ -3430,8 +3463,8 @@
           for (const g of m.values()) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) addPair(g[i], g[j], kind, 100);
         };
         exact(it => norm(it.sku), 'артикул');
-        exact(it => norm(it.barcode), 'штрихкод');
-        exact(it => norm(it.name), 'наименование');
+        exact(it => normBarcode(it.barcode), 'штрихкод');
+        exact(it => normName(it.name), 'наименование');
         // Похожие названия: кандидаты — пары с общими словами в названии.
         const sigByRow = new Map(list.map(it => [it.excelRow, stockNameSignature(it.name)]));
         const tokenBuckets = new Map();
@@ -3444,8 +3477,13 @@
         for (const g of tokenBuckets.values()) {
           if (g.length < 2 || g.length > 300) continue;
           for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
-            const sc = stockNameScore(sigByRow.get(g[i].excelRow), sigByRow.get(g[j].excelRow));
-            if (sc >= threshold) addPair(g[i], g[j], sc >= 100 ? 'наименование' : 'название', sc);
+            let sc = stockNameScore(sigByRow.get(g[i].excelRow), sigByRow.get(g[j].excelRow));
+            // Б91: подпись названия даёт 100 и разным названиям (другой порядок
+            // слов, бренд латиницей, сокращения «бел/белая») — это не полное
+            // совпадение. «ОК» ставят только точные совпадения выше, а похожее
+            // название здесь — не выше 99%.
+            if (sc >= 100) sc = 99;
+            if (sc >= threshold) addPair(g[i], g[j], 'название', sc);
           }
         }
       }
@@ -3457,11 +3495,12 @@
       const box = el('dupResults');
       if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('dupCount').textContent = ''; return; }
       const pairs = findDuplicatePairs(dupThreshold);
+      lastDupShown = pairs.slice(0, 300);
       el('dupCount').textContent = pairs.length ? `Найдено пар: ${pairs.length}${pairs.length > 300 ? ' (показаны первые 300)' : ''}` : 'Пар не найдено';
       if (!pairs.length) { box.innerHTML = '<div class="scan-empty">Задвоенного товара не найдено. Попробуйте снизить порог совпадения.</div>'; return; }
-      const rowHtml = (it, pairNo, matchCell, alt, first) => `<tr class="${alt ? 'scan-pair-alt' : ''}${first ? ' scan-pair-first' : ''}">${first ? `<td rowspan="2">${pairNo}</td>` : ''}<td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.barcode || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(it.sumSalesLast12M)}</td>${first ? `<td rowspan="2">${matchCell}</td>` : ''}</tr>`;
-      const parts = ['<table class="scan-table"><thead><tr><th>Пара</th><th>Склад</th><th>Артикул</th><th>Штрихкод</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 12 мес</th><th>Совпадение</th></tr></thead><tbody>'];
-      pairs.slice(0, 300).forEach((pr, i) => {
+      const rowHtml = (it, pairNo, matchCell, alt, first) => `<tr class="${alt ? 'scan-pair-alt' : ''}${first ? ' scan-pair-first' : ''}">${scanMarkCell(it)}${first ? `<td rowspan="2">${pairNo}</td>` : ''}<td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.barcode || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(it.sumSalesLast12M)}</td>${first ? `<td rowspan="2">${matchCell}</td>` : ''}</tr>`;
+      const parts = ['<table class="scan-table"><thead><tr><th class="scan-mark" title="Галочка помечает товар неактуальным (отметка «+»)">Неакт.</th><th>Пара</th><th>Склад</th><th>Артикул</th><th>Штрихкод</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 12 мес</th><th>Совпадение</th></tr></thead><tbody>'];
+      lastDupShown.forEach((pr, i) => {
         const matchCell = pr.score >= 100 ? `<span class="match-ok">ОК</span><div class="match-kind">${esc(pr.kind)}</div>` : `<span class="match-pct">${pr.score}%</span><div class="match-kind">название</div>`;
         parts.push(rowHtml(pr.a, i + 1, matchCell, i % 2 === 1, true));
         parts.push(rowHtml(pr.b, i + 1, matchCell, i % 2 === 1, false));
@@ -3496,13 +3535,15 @@
       const box = el('staleResults');
       if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('staleCount').textContent = ''; return; }
       const { rows, periods } = findStaleProducts(staleMonthsSetting);
+      lastStaleShown = rows.slice(0, 500);
       el('staleCount').textContent = rows.length ? `Найдено: ${rows.length}${rows.length > 500 ? ' (показаны первые 500)' : ''}` : 'Ничего не найдено';
-      el('staleSub').textContent = `Товар с остатком, который не продавался указанное число месяцев. Новый товар (ещё ни разу не продавался) не показывается.${staleCmpMap ? ' По загруженному эталону также исключён товар, чей остаток вырос.' : ' Загрузите эталон, чтобы также исключать товар с выросшим остатком.'}`;
+      el('staleSub').textContent = `Товар с остатком, который не продавался указанное число месяцев. Новый товар (ещё ни разу не продавался) не показывается.${staleCmpMap ? ' По загруженному эталону также исключён товар, чей остаток вырос.' : ' Загрузите эталон, чтобы также исключать товар с выросшим остатком.'} Галочка слева помечает товар неактуальным (отметка «+», как в главной таблице).`;
       if (!rows.length) { box.innerHTML = '<div class="scan-empty">Неактуального товара нет: всё с остатком продавалось в этот срок.</div>'; return; }
-      const parts = ['<table class="scan-table"><thead><tr><th>Склад</th><th>Артикул</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 12 мес</th><th>Последняя продажа</th><th class="num">Месяцев без продаж</th></tr></thead><tbody>'];
-      for (const r of rows.slice(0, 500)) {
+      // Б91: столбец «Продажи 12 мес» убран по просьбе пользователя.
+      const parts = ['<table class="scan-table"><thead><tr><th class="scan-mark" title="Галочка помечает товар неактуальным (отметка «+»)">Неакт.</th><th>Склад</th><th>Артикул</th><th>Наименование</th><th class="num">Остаток</th><th>Последняя продажа</th><th class="num">Месяцев без продаж</th></tr></thead><tbody>'];
+      for (const r of lastStaleShown) {
         const it = r.it;
-        parts.push(`<tr><td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(it.sumSalesLast12M)}</td><td>${esc(periods[r.lastSaleIdx]?.label || '')}</td><td class="num">${r.silent}</td></tr>`);
+        parts.push(`<tr>${scanMarkCell(it)}<td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td>${esc(periods[r.lastSaleIdx]?.label || '')}</td><td class="num">${r.silent}</td></tr>`);
       }
       parts.push('</tbody></table>');
       box.innerHTML = parts.join('');
@@ -3526,7 +3567,12 @@
       el('dupModal').classList.remove('hidden');
       renderDuplicates();
     });
-    el('btnDupRescan')?.addEventListener('click', () => { readDupThreshold(); renderDuplicates(); });
+    // Б91: кнопки «Найти заново» нет — таблица переписывается сразу при вводе.
+    el('dupThreshold')?.addEventListener('input', () => {
+      const v = Math.round(Number(String(el('dupThreshold').value).replace(',', '.')));
+      if (Number.isFinite(v) && v >= 50 && v <= 100) { dupThreshold = v; scanStore.set('ostatki.dupThreshold.v1', v); }
+      renderDuplicates();
+    });
     el('dupThreshold')?.addEventListener('change', () => { readDupThreshold(); renderDuplicates(); });
     el('btnCloseDup')?.addEventListener('click', () => el('dupModal').classList.add('hidden'));
     el('btnDupOk')?.addEventListener('click', () => el('dupModal').classList.add('hidden'));
@@ -3544,10 +3590,49 @@
         } catch (_) { staleCmpMap = null; }
       }
     });
-    el('btnStaleRescan')?.addEventListener('click', () => { readStaleMonths(); renderStale(); });
+    // Б91: список переписывается сразу при вводе числа месяцев.
+    el('staleMonths')?.addEventListener('input', () => {
+      const v = Math.round(Number(String(el('staleMonths').value).replace(',', '.')));
+      if (Number.isFinite(v) && v >= 1 && v <= 36) { staleMonthsSetting = v; scanStore.set('ostatki.staleMonths.v1', v); }
+      renderStale();
+    });
     el('staleMonths')?.addEventListener('change', () => { readStaleMonths(); renderStale(); });
     el('btnCloseStale')?.addEventListener('click', () => el('staleModal').classList.add('hidden'));
     el('btnStaleOk')?.addEventListener('click', () => el('staleModal').classList.add('hidden'));
+    bindScanMarks(el('dupResults'));
+    bindScanMarks(el('staleResults'));
+
+    // Б91: сохранение таблиц в Excel (файл собирает сервер: api/export/scan-table).
+    async function exportScanTable(fileName, sheetName, headers, rows, numericCols) {
+      try {
+        const res = await fetch('api/export/scan-table', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileName, sheetName, headers, rows, numericCols }) });
+        if (!res.ok) { let msg = 'Не удалось сохранить в Excel'; try { const d = await res.json(); msg = d.error || msg; } catch (_) {} throw new Error(msg); }
+        const url = URL.createObjectURL(await res.blob()), link = document.createElement('a');
+        const disposition = res.headers?.get('Content-Disposition') || '';
+        const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+        link.href = url; link.download = match ? decodeURIComponent(match[1]) : fileName;
+        isDownloadingFile = true; document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => { URL.revokeObjectURL(url); isDownloadingFile = false; }, 1500);
+        showToast('Файл Excel сохранён');
+      } catch (err) { showToast(`Ошибка сохранения в Excel: ${err.message}`); }
+    }
+    el('btnDupExport')?.addEventListener('click', () => {
+      if (!lastDupShown.length) { showToast('Нет данных для сохранения'); return; }
+      const headers = ['Неактуальный', 'Пара', 'Склад', 'Артикул', 'Штрихкод', 'Наименование', 'Остаток', 'Продажи 12 мес', 'Совпадение'];
+      const rows = [];
+      lastDupShown.forEach((pr, i) => {
+        const match = pr.score >= 100 ? `ОК (${pr.kind})` : `${pr.score}%`;
+        for (const it of [pr.a, pr.b]) rows.push([state.staryoRows.has(it.excelRow) ? '+' : '', String(i + 1), it.warehouse || '', it.sku || '', it.barcode || '', it.name || '', String(Number(it.closingStock) || 0), String(Number(it.sumSalesLast12M) || 0), match]);
+      });
+      exportScanTable(`Задвоенный товар, ${new Date().toLocaleDateString('ru-RU')}.xlsx`, 'Задвоенный товар', headers, rows, [6, 7]);
+    });
+    el('btnStaleExport')?.addEventListener('click', () => {
+      if (!lastStaleShown.length) { showToast('Нет данных для сохранения'); return; }
+      const periods = state.report?.periods || [];
+      const headers = ['Неактуальный', 'Склад', 'Артикул', 'Наименование', 'Остаток', 'Последняя продажа', 'Месяцев без продаж'];
+      const rows = lastStaleShown.map(r => [state.staryoRows.has(r.it.excelRow) ? '+' : '', r.it.warehouse || '', r.it.sku || '', r.it.name || '', String(Number(r.it.closingStock) || 0), periods[r.lastSaleIdx]?.label || '', String(r.silent)]);
+      exportScanTable(`Неактуальный товар, ${new Date().toLocaleDateString('ru-RU')}.xlsx`, 'Неактуальный товар', headers, rows, [4, 6]);
+    });
 
     el('btnLoadEtalon').addEventListener('click',()=>el('etalonFileInput').click());
     el('etalonFileInput').addEventListener('change',async e=>{
