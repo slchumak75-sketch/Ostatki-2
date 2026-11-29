@@ -3434,6 +3434,62 @@
       });
     }
 
+    // Б92: выбранный склад в окнах дублей/неактуальных ('' — все склады).
+    let dupWarehouse = '';
+    let staleWarehouse = '';
+    try { dupWarehouse = localStorage.getItem('ostatki.dupWarehouse.v1') || ''; } catch (_) {}
+    try { staleWarehouse = localStorage.getItem('ostatki.staleWarehouse.v1') || ''; } catch (_) {}
+
+    const normSkuKey = v => String(v || '').trim().toLowerCase();
+    const normBarcodeKey = v => String(v || '').replace(/\s+/g, '').toLowerCase();
+    const normNameStrict = v => String(v || '').normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+
+    // Б92: жёсткий порядок сравнения пары: 1) штрихкод, 2) артикул,
+    // 3) наименование. Если штрихкоды или артикулы у пары РАЗНЫЕ — «ОК» быть
+    // не может. К наименованию переходим, только когда по штрихкоду и
+    // артикулу сравнивать нечего (хотя бы с одной стороны значение пустое).
+    // Возвращает основание «ОК» или ''.
+    function classifyExactPair(a, b) {
+      const bcA = normBarcodeKey(a.barcode), bcB = normBarcodeKey(b.barcode);
+      const skA = normSkuKey(a.sku), skB = normSkuKey(b.sku);
+      if (bcA && bcB && bcA !== bcB) return '';
+      if (skA && skB && skA !== skB) return '';
+      if (bcA && bcB) return 'штрихкод';
+      if (skA && skB) return 'артикул';
+      const nmA = normNameStrict(a.name), nmB = normNameStrict(b.name);
+      if (nmA && nmA === nmB) return 'наименование';
+      return '';
+    }
+
+    // Б92: процент совпадения названий — посимвольное сходство (Левенштейн)
+    // по строгой нормализации: отличие в одном слове даёт честные 85–95%,
+    // а не 99% за «подпись» и не 67–80% за набор слов.
+    const nameSimCache = new Map();
+    function nameSimilarityPercent(nameA, nameB) {
+      const a = normNameStrict(nameA), b = normNameStrict(nameB);
+      if (!a || !b) return 0;
+      if (a === b) return 100;
+      const cacheKey = a < b ? a + '\n' + b : b + '\n' + a;
+      const cached = nameSimCache.get(cacheKey);
+      if (cached !== undefined) return cached;
+      const m = a.length, n = b.length;
+      let prev = new Array(n + 1);
+      for (let j = 0; j <= n; j++) prev[j] = j;
+      for (let i = 1; i <= m; i++) {
+        const cur = new Array(n + 1);
+        cur[0] = i;
+        for (let j = 1; j <= n; j++) {
+          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+          cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+        }
+        prev = cur;
+      }
+      const pct = Math.max(0, Math.round(100 * (1 - prev[n] / Math.max(m, n))));
+      if (nameSimCache.size > 20000) nameSimCache.clear();
+      nameSimCache.set(cacheKey, pct);
+      return pct;
+    }
+
     function findDuplicatePairs(threshold) {
       // Только товар с продажами за последние 12 месяцев (просьба пользователя).
       const items = (state.report?.items || []).filter(it => Number(it.sumSalesLast12M) > 0);
@@ -3445,46 +3501,45 @@
       }
       const pairs = [];
       const seen = new Set();
-      const addPair = (a, b, kind, score) => {
+      const consider = (a, b) => {
+        if (a === b) return;
         const key = a.excelRow < b.excelRow ? a.excelRow + '|' + b.excelRow : b.excelRow + '|' + a.excelRow;
         if (seen.has(key)) return;
         seen.add(key);
-        pairs.push({ a, b, kind, score });
+        const kind = classifyExactPair(a, b);
+        if (kind) { pairs.push({ a, b, kind, score: 100 }); return; }
+        // Верхняя граница по длинам: дальше считать незачем.
+        const la = normNameStrict(a.name).length, lb = normNameStrict(b.name).length;
+        if (Math.max(la, lb) && 100 * (1 - Math.abs(la - lb) / Math.max(la, lb)) < threshold) return;
+        const pct = Math.min(99, nameSimilarityPercent(a.name, b.name));
+        if (pct >= threshold) pairs.push({ a, b, kind: 'название', score: pct });
       };
-      const norm = v => String(v || '').trim().toLowerCase();
-      const normBarcode = v => String(v || '').replace(/\s+/g, '').toLowerCase();
-      // Б91: «ОК» — только за НАСТОЯЩЕЕ полное совпадение: наименование
-      // сравнивается строго (без «подписи» — порядка слов, брендов и сокращений).
-      const normName = v => String(v || '').normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
       for (const list of byWh.values()) {
-        const exact = (keyFn, kind) => {
+        // Кандидаты: общий штрихкод/артикул/название или общие слова названия.
+        const groupBy = (keyFn) => {
           const m = new Map();
           for (const it of list) { const k = keyFn(it); if (!k) continue; if (!m.has(k)) m.set(k, []); m.get(k).push(it); }
-          for (const g of m.values()) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) addPair(g[i], g[j], kind, 100);
+          for (const g of m.values()) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) consider(g[i], g[j]);
         };
-        exact(it => norm(it.sku), 'артикул');
-        exact(it => normBarcode(it.barcode), 'штрихкод');
-        exact(it => normName(it.name), 'наименование');
-        // Похожие названия: кандидаты — пары с общими словами в названии.
+        groupBy(it => normBarcodeKey(it.barcode));
+        groupBy(it => normSkuKey(it.sku));
+        groupBy(it => normNameStrict(it.name));
         const sigByRow = new Map(list.map(it => [it.excelRow, stockNameSignature(it.name)]));
         const tokenBuckets = new Map();
         for (const it of list) {
+          const keys = new Set();
           for (const tok of sigByRow.get(it.excelRow).tokens) {
-            if (!tokenBuckets.has(tok)) tokenBuckets.set(tok, []);
-            tokenBuckets.get(tok).push(it);
+            keys.add(tok);
+            if (tok.length >= 4) keys.add('~' + tok.slice(0, 4)); // общий корень слова
+          }
+          for (const k of keys) {
+            if (!tokenBuckets.has(k)) tokenBuckets.set(k, []);
+            tokenBuckets.get(k).push(it);
           }
         }
         for (const g of tokenBuckets.values()) {
           if (g.length < 2 || g.length > 300) continue;
-          for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
-            let sc = stockNameScore(sigByRow.get(g[i].excelRow), sigByRow.get(g[j].excelRow));
-            // Б91: подпись названия даёт 100 и разным названиям (другой порядок
-            // слов, бренд латиницей, сокращения «бел/белая») — это не полное
-            // совпадение. «ОК» ставят только точные совпадения выше, а похожее
-            // название здесь — не выше 99%.
-            if (sc >= 100) sc = 99;
-            if (sc >= threshold) addPair(g[i], g[j], 'название', sc);
-          }
+          for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) consider(g[i], g[j]);
         }
       }
       pairs.sort((x, y) => (y.score - x.score) || String(x.a.warehouse).localeCompare(String(y.a.warehouse), 'ru') || String(x.a.name).localeCompare(String(y.a.name), 'ru'));
@@ -3494,10 +3549,11 @@
     function renderDuplicates() {
       const box = el('dupResults');
       if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('dupCount').textContent = ''; return; }
-      const pairs = findDuplicatePairs(dupThreshold);
-      lastDupShown = pairs.slice(0, 300);
-      el('dupCount').textContent = pairs.length ? `Найдено пар: ${pairs.length}${pairs.length > 300 ? ' (показаны первые 300)' : ''}` : 'Пар не найдено';
-      if (!pairs.length) { box.innerHTML = '<div class="scan-empty">Задвоенного товара не найдено. Попробуйте снизить порог совпадения.</div>'; return; }
+      const allPairs = findDuplicatePairs(dupThreshold);
+      const pairs = dupWarehouse ? allPairs.filter(pr => (pr.a.warehouse || '') === dupWarehouse) : allPairs;
+      lastDupShown = pairs.slice(0, 1000);
+      el('dupCount').textContent = pairs.length ? `Найдено пар: ${pairs.length}${pairs.length > 1000 ? ' (показаны первые 1000)' : ''}` : 'Пар не найдено';
+      if (!pairs.length) { box.innerHTML = `<div class="scan-empty">${allPairs.length ? 'На выбранном складе пар нет. Выберите другой склад или «Все склады».' : 'Задвоенного товара не найдено. Попробуйте снизить порог совпадения.'}</div>`; return; }
       const rowHtml = (it, pairNo, matchCell, alt, first) => `<tr class="${alt ? 'scan-pair-alt' : ''}${first ? ' scan-pair-first' : ''}">${scanMarkCell(it)}${first ? `<td rowspan="2">${pairNo}</td>` : ''}<td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.barcode || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(it.sumSalesLast12M)}</td>${first ? `<td rowspan="2">${matchCell}</td>` : ''}</tr>`;
       const parts = ['<table class="scan-table"><thead><tr><th class="scan-mark" title="Галочка помечает товар неактуальным (отметка «+»)">Неакт.</th><th>Пара</th><th>Склад</th><th>Артикул</th><th>Штрихкод</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 12 мес</th><th>Совпадение</th></tr></thead><tbody>'];
       lastDupShown.forEach((pr, i) => {
@@ -3523,7 +3579,10 @@
         if (lastSaleIdx < 0) continue; // ещё ни разу не продавался — новый товар
         if (staleCmpMap) {
           const row = staleCmpMap.get(it.excelRow);
-          if (row && (row.isNew || row.stockIncreased)) continue; // новый / остаток вырос (по эталону)
+          // Б92: по эталону исключаем только выросший остаток. «Новый» — это
+          // ни разу не продававшийся (отсечён выше), а не «нет в эталоне»:
+          // из-за isNew раньше пропадали товары с 7–20 месяцами молчания.
+          if (row && row.stockIncreased) continue;
         }
         out.push({ it, silent, lastSaleIdx });
       }
@@ -3534,9 +3593,12 @@
     function renderStale() {
       const box = el('staleResults');
       if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('staleCount').textContent = ''; return; }
-      const { rows, periods } = findStaleProducts(staleMonthsSetting);
-      lastStaleShown = rows.slice(0, 500);
-      el('staleCount').textContent = rows.length ? `Найдено: ${rows.length}${rows.length > 500 ? ' (показаны первые 500)' : ''}` : 'Ничего не найдено';
+      const { rows: allRows, periods } = findStaleProducts(staleMonthsSetting);
+      const rows = staleWarehouse ? allRows.filter(r => (r.it.warehouse || '') === staleWarehouse) : allRows;
+      // Б92: список больше не обрезается «первыми 500»: при сортировке от самых
+      // старых товары с 7–20 месяцами молчания раньше не попадали в таблицу.
+      lastStaleShown = rows.slice(0, 10000);
+      el('staleCount').textContent = rows.length ? `Найдено: ${rows.length}${rows.length > 10000 ? ' (показаны первые 10000)' : ''}` : 'Ничего не найдено';
       el('staleSub').textContent = `Товар с остатком, который не продавался указанное число месяцев. Новый товар (ещё ни разу не продавался) не показывается.${staleCmpMap ? ' По загруженному эталону также исключён товар, чей остаток вырос.' : ' Загрузите эталон, чтобы также исключать товар с выросшим остатком.'} Галочка слева помечает товар неактуальным (отметка «+», как в главной таблице).`;
       if (!rows.length) { box.innerHTML = '<div class="scan-empty">Неактуального товара нет: всё с остатком продавалось в этот срок.</div>'; return; }
       // Б91: столбец «Продажи 12 мес» убран по просьбе пользователя.
@@ -3561,9 +3623,29 @@
       el('staleMonths').value = String(staleMonthsSetting);
       scanStore.set('ostatki.staleMonths.v1', staleMonthsSetting);
     }
+    // Б92: выбор склада в обоих окнах.
+    function fillScanWarehouseSelect(selectId, current) {
+      const sel = el(selectId);
+      if (!sel) return;
+      const whs = [...new Set((state.report?.items || []).map(it => it.warehouse || '').filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+      sel.innerHTML = '<option value="">Все склады</option>' + whs.map(wh => `<option value="${esc(wh)}">${esc(wh)}</option>`).join('');
+      sel.value = whs.includes(current) ? current : '';
+    }
+    el('dupWhSelect')?.addEventListener('change', () => {
+      dupWarehouse = el('dupWhSelect').value;
+      try { localStorage.setItem('ostatki.dupWarehouse.v1', dupWarehouse); } catch (_) {}
+      renderDuplicates();
+    });
+    el('staleWhSelect')?.addEventListener('change', () => {
+      staleWarehouse = el('staleWhSelect').value;
+      try { localStorage.setItem('ostatki.staleWarehouse.v1', staleWarehouse); } catch (_) {}
+      renderStale();
+    });
     el('btnDuplicates')?.addEventListener('click', () => {
       if (!state.report) { showToast('Сначала загрузите ведомость'); return; }
       el('dupThreshold').value = String(dupThreshold);
+      fillScanWarehouseSelect('dupWhSelect', dupWarehouse);
+      dupWarehouse = el('dupWhSelect').value;
       el('dupModal').classList.remove('hidden');
       renderDuplicates();
     });
@@ -3579,6 +3661,8 @@
     el('btnStaleProducts')?.addEventListener('click', async () => {
       if (!state.report) { showToast('Сначала загрузите ведомость'); return; }
       el('staleMonths').value = String(staleMonthsSetting);
+      fillScanWarehouseSelect('staleWhSelect', staleWarehouse);
+      staleWarehouse = el('staleWhSelect').value;
       el('staleModal').classList.remove('hidden');
       staleCmpMap = null;
       renderStale();

@@ -42,22 +42,24 @@ const rowsText=(id)=>[...d.querySelectorAll(`#${id} tr`)].map(tr=>tr.textContent
  assert.ok(d.getElementById('btnDupExport'),'Б91: кнопка Excel у задвоенных');
  assert.ok(d.getElementById('btnStaleExport'),'Б91: кнопка Excel у неактуальных');
  // Таблица на весь экран.
- assert.ok(css.includes('width: calc(100vw - 36px)'),'Б91: окно на всю ширину экрана');
+ assert.ok(css.includes('#dupModal, #staleModal { padding: 0; }'),'Б92: окно ровно на весь экран, кнопки не закрыты');
  // Задвоенный товар при пороге 85.
  d.getElementById('btnDuplicates').click();await tick();
  let txt=rowsText('dupResults').join(' ');
  assert.ok(txt.includes('Грунтовка глубокая 5л'),'Б91: точная пара по названию показана');
  const gruntRow=[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes('Грунтовка'));
- assert.match(gruntRow.lastElementChild.textContent,/ОК/,'Б91: название совпало целиком — «ОК»');
- const titeRow=[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes('Titebond'));
- assert.ok(titeRow,'Б91: пара с разными брендами показана как похожая');
- assert.match(titeRow.lastElementChild.textContent,/99%/,'Б91: подпись совпала, название нет — 99%, а не 100');
- assert.ok(!/ОК/.test(titeRow.lastElementChild.textContent),'Б91: разным названиям «ОК» не ставится');
- assert.ok(!txt.includes('матовая'),'Б91: пара на 80% скрыта при пороге 85');
+ assert.match(gruntRow.lastElementChild.textContent,/99%/,'Б92: названия одинаковы, но артикул и штрихкод разные — 99%, не «ОК»');
+ assert.ok(!/ОК/.test(gruntRow.lastElementChild.textContent),'Б92: при разных артикулах «ОК» не бывает');
+ assert.ok(!txt.includes('Titebond'),'Б92: пара на 58% скрыта при пороге 85');
+ assert.ok(!txt.includes('матовая'),'Б92: пара на 65% скрыта при пороге 85');
  // Живое обновление по событию input (без change и без кнопки).
- const th=d.getElementById('dupThreshold');th.value='80';
+ const th=d.getElementById('dupThreshold');th.value='50';
  th.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
  txt=rowsText('dupResults').join(' ');
+ const titeRow=[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes('Titebond'));
+ assert.ok(titeRow,'Б92: пара с разными брендами показана при низком пороге');
+ assert.match(titeRow.lastElementChild.textContent,/58%/,'Б92: процент посимвольный (Левенштейн), а не 99 за подпись');
+ assert.ok(!/ОК/.test(titeRow.lastElementChild.textContent),'Б92: разным названиям и штрихкодам «ОК» не ставится');
  assert.ok(txt.includes('матовая'),'Б91: таблица переписалась сразу при смене порога');
  // Галочки «неактуальный» есть у каждой строки.
  assert.ok(d.querySelectorAll('#dupResults input[data-scan-mark]').length>=6,'Б91: галочки в таблице задвоенных');
