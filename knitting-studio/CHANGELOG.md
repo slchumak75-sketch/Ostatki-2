@@ -4,6 +4,13 @@
 
 ---
 
+## [1.0.1] — 2026-11-28
+
+### Изменено
+- **Автоматический GitHub Release (`.github/workflows/knitting-studio-windows.yml`)**: публикация релиза `knitting-studio-v1` (`--latest=false`, чтобы не перекрывать `Latest` релиз основного проекта `Ostatki-2`) теперь выполняется автоматически при каждом `push` изменений в `knitting-studio/**` или workflow. В релиз прикрепляются `KnittingStudio.exe`, `KnittingStudio_Setup.exe` и `KnittingStudio_Windows_x64.zip`.
+
+---
+
 ## [1.0.0] — 2026-11-28
 
 ### Добавлено

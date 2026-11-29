@@ -109,7 +109,7 @@ python3 knitting-studio/tools/gen_icon.py
   3. Кросс-компиляция `KnittingStudio.exe` (`-H=windowsgui`) и `KnittingStudio_cli.exe`.
   4. Подпись Authenticode SHA-256 (`osslsigncode`).
   5. Сборка установщика `KnittingStudio_Setup.exe` (`makensis` + `installer/knitting-studio.nsi`) и портативного архива `KnittingStudio_Windows_x64.zip`.
-  6. Загрузка артефакта `KnittingStudio-Windows-x64` (и публикация GitHub Release `knitting-studio-v1` при пуше в `main` или `workflow_dispatch`).
+  6. Загрузка артефакта `KnittingStudio-Windows-x64` и автоматическая публикация GitHub Release `knitting-studio-v1` (`--latest=false`, при `push` или `workflow_dispatch`).
 
 ---
 
