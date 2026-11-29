@@ -1,0 +1,136 @@
+name: Сборка Windows — Вязальный Конструктор (Knitting Studio)
+
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'knitting-studio/**'
+      - '.github/workflows/knitting-studio-windows.yml'
+  pull_request:
+    paths:
+      - 'knitting-studio/**'
+      - '.github/workflows/knitting-studio-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-knitting-studio:
+    name: Windows x64 — Вязальный Конструктор
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Клонирование репозитория
+        uses: actions/checkout@v4
+
+      - name: Установка Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Установка Node.js для автотестов ядра
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Автотесты алгоритмов (Node.js) и Go-сервера
+        run: |
+          node --test knitting-studio/tests/engine.test.mjs
+          cd knitting-studio
+          go vet ./...
+          go test -v -race ./...
+
+      - name: Генерация Windows-ресурсов (иконка и манифест)
+        run: |
+          go install github.com/tc-hib/go-winres@v0.3.3
+          cd knitting-studio/cmd/knitting-studio
+          "$(go env GOPATH)/bin/go-winres" make --in winres/winres.json --arch amd64 --out rsrc
+
+      - name: Сборка Windows x64 (.exe + Setup.exe + ZIP)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osslsigncode nsis zip
+
+          VERSION="1.0.${{ github.run_number }}"
+          mkdir -p knitting-studio/dist/portable cert_tmp
+
+          cd knitting-studio
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath \
+            -ldflags="-s -w -H=windowsgui -X github.com/slchumak75-sketch/knitting-studio/internal/server.AppVersion=${VERSION}" \
+            -o "dist/KnittingStudio_unsigned.exe" ./cmd/knitting-studio
+
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath \
+            -ldflags="-s -w -X github.com/slchumak75-sketch/knitting-studio/internal/server.AppVersion=${VERSION}" \
+            -o "dist/portable/KnittingStudio_cli.exe" ./cmd/knitting-studio
+
+          openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -sha256 \
+            -subj "/CN=Knitting Studio Desktop/O=Knitting Studio/C=BY" \
+            -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,digitalSignature,keyCertSign" \
+            -addext "extendedKeyUsage=codeSigning" \
+            -keyout ../cert_tmp/codesign.key \
+            -out dist/KnittingStudio_CodeSign.cer
+
+          osslsigncode sign \
+            -certs dist/KnittingStudio_CodeSign.cer \
+            -key ../cert_tmp/codesign.key \
+            -h sha256 \
+            -n "Вязальный Конструктор ${VERSION}" \
+            -in "dist/KnittingStudio_unsigned.exe" \
+            -out "dist/KnittingStudio.exe"
+
+          rm -rf ../cert_tmp dist/KnittingStudio_unsigned.exe
+
+          cp dist/KnittingStudio.exe dist/portable/KnittingStudio.exe
+          cp README.md AGENTS.md CHANGELOG.md dist/portable/
+
+          cat << 'BAT' > dist/portable/Запустить_Вязальный_Конструктор.bat
+          @echo off
+          chcp 65001 >nul
+          start "" "%~dp0KnittingStudio.exe"
+          BAT
+
+          makensis -DVERSION="${VERSION}" \
+            "-DSRCEXE=$PWD/dist/KnittingStudio.exe" \
+            "-DOUTFILE=$PWD/dist/KnittingStudio_Setup.exe" \
+            installer/knitting-studio.nsi
+
+          (cd dist/portable && zip -r ../KnittingStudio_Windows_x64.zip .)
+          rm -rf dist/portable
+          ls -lh dist/
+
+      - name: Публикация артефактов Windows-сборки
+        uses: actions/upload-artifact@v4
+        with:
+          name: KnittingStudio-Windows-x64
+          path: knitting-studio/dist/*
+          if-no-files-found: error
+
+      - name: Публикация GitHub Release (только при пуше в main или ручном запуске)
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="knitting-studio-v1"
+          NOTES="Вязальный Конструктор 1.0.${{ github.run_number }} — Windows x64 приложение для разработки схем вязания по картинке (жаккард, интарсия, филейное вязание)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "knitting-studio/dist/KnittingStudio.exe#KnittingStudio.exe (Windows x64 GUI)" \
+              "knitting-studio/dist/KnittingStudio_Setup.exe#KnittingStudio_Setup.exe (Установщик Windows x64)" \
+              "knitting-studio/dist/KnittingStudio_Windows_x64.zip#KnittingStudio_Windows_x64.zip (Портативный архив)" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --latest=false \
+              --title "Вязальный Конструктор (Windows x64)" \
+              --notes "$NOTES" \
+              "knitting-studio/dist/KnittingStudio.exe#KnittingStudio.exe (Windows x64 GUI)" \
+              "knitting-studio/dist/KnittingStudio_Setup.exe#KnittingStudio_Setup.exe (Установщик Windows x64)" \
+              "knitting-studio/dist/KnittingStudio_Windows_x64.zip#KnittingStudio_Windows_x64.zip (Портативный архив)"
+          fi

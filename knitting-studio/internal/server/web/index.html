@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Вязальный Конструктор — схемы вязания по картинке</title>
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Верхняя панель инструментов -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="/favicon.png" alt="" class="brand-icon" />
+        <div class="brand-text">
+          <span class="brand-title">Вязальный Конструктор</span>
+          <span class="brand-sub" id="projectNameDisplay">Новая схема</span>
+        </div>
+      </div>
+
+      <div class="toolbar-group">
+        <label class="btn btn-primary" title="Загрузить JPG, PNG, WebP или перетащить на холст">
+          <span>📷 Загрузить картинку</span>
+          <input type="file" id="fileInput" accept="image/*" hidden />
+        </label>
+        <select id="sampleSelect" class="select-compact" title="Быстрые примеры узоров">
+          <option value="">Примеры узоров…</option>
+          <option value="snowflake">❄️ Скандинавская снежинка</option>
+          <option value="cat">🐱 Котик в шарфе</option>
+          <option value="fox">🦊 Лисичка</option>
+          <option value="heart">❤️ Сердце жаккард</option>
+        </select>
+      </div>
+
+      <div class="toolbar-group tool-buttons" role="group" aria-label="Инструменты редактора">
+        <button class="btn-tool active" data-tool="brush" title="Кисть (B)">✏️ Кисть</button>
+        <button class="btn-tool" data-tool="fill" title="Заливка области (G)">🪣 Заливка</button>
+        <button class="btn-tool" data-tool="picker" title="Пипетка (I)">💧 Пипетка</button>
+        <button class="btn-tool" data-tool="pan" title="Перемещение холста (H или перетягивание правой/средней кнопкой)">✋ Холст</button>
+        <span class="sep"></span>
+        <button class="btn-icon" id="btnUndo" title="Отменить (Ctrl+Z)" disabled>↶</button>
+        <button class="btn-icon" id="btnRedo" title="Повторить (Ctrl+Y)" disabled>↷</button>
+        <button class="btn-icon" id="btnMirrorH" title="Отразить схему по горизонтали">⇄</button>
+      </div>
+
+      <div class="toolbar-group">
+        <select id="viewModeSelect" class="select-compact" title="Режим отображения схемы">
+          <option value="color-symbol">🎨 Цвет + Символы</option>
+          <option value="color">🟦 Только цвета</option>
+          <option value="bw-symbol">🖨️ Ч/Б Символы (печать)</option>
+          <option value="knit-v">🧶 Имитация петель (V)</option>
+        </select>
+
+        <div class="zoom-box">
+          <button class="btn-icon" id="btnZoomOut" title="Уменьшить">−</button>
+          <span id="zoomLabel" class="zoom-val">100%</span>
+          <button class="btn-icon" id="btnZoomIn" title="Увеличить">+</button>
+          <button class="btn-icon" id="btnZoomFit" title="Вписать в экран">⤢</button>
+        </div>
+      </div>
+
+      <div class="toolbar-group toolbar-actions">
+        <button class="btn btn-secondary" id="btnSaveProject" title="Сохранить проект в библиотеку">💾 Сохранить</button>
+        <button class="btn btn-secondary" id="btnOpenProjects" title="Открыть сохранённые проекты">📁 Проекты</button>
+        <div class="dropdown">
+          <button class="btn btn-accent" id="btnExportMenu">⬇ Экспорт ▾</button>
+          <div class="dropdown-menu" id="exportMenu">
+            <button id="expPng">🖼️ Скачать схему PNG (для телефона/печати)</button>
+            <button id="expSvg">📐 Скачать векторный SVG</button>
+            <button id="expTxt">📝 Словесная инструкция по рядам (.txt)</button>
+            <button id="expPrint">🖨️ Печать / Сохранить в PDF</button>
+            <hr />
+            <button id="expJson">📦 Экспорт файла проекта (.knitproj.json)</button>
+            <label class="dropdown-file">
+              📂 Импорт файла (.knitproj.json)
+              <input type="file" id="importProjectInput" accept=".json,.knitproj.json" hidden />
+            </label>
+          </div>
+        </div>
+        <button class="btn btn-danger-ghost" id="btnQuitApp" title="Закрыть программу" hidden>✕</button>
+      </div>
+    </header>
+
+    <!-- Основное рабочее пространство -->
+    <main class="workspace">
+      <!-- Левая панель настроек конвертации -->
+      <aside class="panel panel-left">
+        <section class="card">
+          <h3>📐 Размер и плотность петель</h3>
+          <div class="field">
+            <label for="gaugePreset">Тип вязания (пропорции петли)</label>
+            <select id="gaugePreset"></select>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="inpWidth">Ширина (петель)</label>
+              <input type="number" id="inpWidth" min="6" max="250" value="60" />
+            </div>
+            <div class="field">
+              <label for="inpHeight">Высота (рядов)</label>
+              <input type="number" id="inpHeight" min="6" max="250" value="82" />
+            </div>
+          </div>
+          <input type="range" id="rngWidth" min="10" max="200" value="60" class="slider" />
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkLockAspect" checked />
+            <span>Авто-высота с учётом формы петли</span>
+          </label>
+
+          <div class="row-2">
+            <div class="field">
+              <label for="inpGaugeS">Петель в 10 см</label>
+              <input type="number" id="inpGaugeS" min="5" max="80" value="22" />
+            </div>
+            <div class="field">
+              <label for="inpGaugeR">Рядов в 10 см</label>
+              <input type="number" id="inpGaugeR" min="5" max="80" value="30" />
+            </div>
+          </div>
+
+          <div class="size-badge" id="sizeBadge">
+            Готовое полотно: <strong>27.3 × 27.3 см</strong> (4920 п.)
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>🎨 Цвета и обработка фото</h3>
+          <div class="field">
+            <label for="inpColors">Количество цветов: <strong id="lblColorsVal">5</strong></label>
+            <input type="range" id="rngColors" min="2" max="20" value="5" class="slider" />
+          </div>
+
+          <div class="field">
+            <label for="palettePreset">Палитра ниток</label>
+            <select id="palettePreset"></select>
+          </div>
+
+          <div class="row-2">
+            <div class="field">
+              <label for="ditherSelect">Сглаживание</label>
+              <select id="ditherSelect">
+                <option value="none">Чёткие блоки</option>
+                <option value="floyd-steinberg">Флойд-Стейнберг</option>
+                <option value="bayer">Сетка (Байер)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="despeckleSelect">Очистка шума</label>
+              <select id="despeckleSelect">
+                <option value="0">Выкл.</option>
+                <option value="1" selected>Убрать одиночн. (1 п.)</option>
+                <option value="2">Убрать мелкие (≤2 п.)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Яркость <span id="lblBright">0</span></label>
+            <input type="range" id="rngBright" min="-60" max="60" value="0" class="slider" />
+          </div>
+          <div class="field">
+            <label>Контраст <span id="lblContrast">0</span></label>
+            <input type="range" id="rngContrast" min="-60" max="60" value="0" class="slider" />
+          </div>
+          <div class="field">
+            <label>Насыщенность <span id="lblSat">0</span></label>
+            <input type="range" id="rngSat" min="-80" max="80" value="0" class="slider" />
+          </div>
+
+          <div class="row-2">
+            <label class="checkbox-row">
+              <input type="checkbox" id="chkFlipH" />
+              <span>Зеркально</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="chkInvert" />
+              <span>Инверсия</span>
+            </label>
+          </div>
+
+          <button class="btn btn-secondary full-w" id="btnReconvert">🔄 Пересчитать из картинки</button>
+        </section>
+
+        <section class="card">
+          <h3>📏 Сетка и направление</h3>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkGrid" checked />
+            <span>Показывать сетку (акцент каждые 5/10)</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkBottomUp" checked />
+            <span>Нумерация рядов снизу вверх (1 → верх)</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkFlatMode" checked />
+            <span>Поворотное вязание (лиц. ← / изн. →)</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkShowRef" checked />
+            <span>Мини-оригинал в углу холста</span>
+          </label>
+        </section>
+      </aside>
+
+      <!-- Центральный холст схемы -->
+      <section class="canvas-stage" id="canvasStage">
+        <canvas id="chartCanvas"></canvas>
+
+        <div class="ref-preview" id="refPreviewBox">
+          <div class="ref-header">Оригинал</div>
+          <canvas id="refCanvas" width="120" height="120"></canvas>
+        </div>
+
+        <div class="drop-overlay" id="dropOverlay">
+          <div class="drop-card">Отпустите изображение, чтобы построить схему вязания</div>
+        </div>
+
+        <div class="status-bar" id="statusBar">
+          <span id="statusCoord">Наведите на петлю для просмотра координат</span>
+          <span id="statusInfo">Готово</span>
+        </div>
+      </section>
+
+      <!-- Правая панель: Палитра и Трекер рядов -->
+      <aside class="panel panel-right">
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="palette">🧶 Палитра и расход</button>
+          <button class="tab-btn" data-tab="tracker">✅ Вязать по рядам</button>
+        </div>
+
+        <!-- Вкладка 1: Палитра -->
+        <div class="tab-pane active" id="tab-palette">
+          <div class="hint-box" id="floatWarning" hidden></div>
+
+          <div class="palette-actions">
+            <button class="btn btn-xs" id="btnAddColor" title="Добавить новый цвет в палитру">+ Цвет</button>
+            <button class="btn btn-xs" id="btnResetManual" title="Сдвинуть узор или очистить неиспользуемые">Оптимизировать</button>
+          </div>
+
+          <div class="shift-pad" title="Сдвинуть рисунок на 1 петлю/ряд">
+            <span>Сдвиг узора:</span>
+            <button class="btn-xs" data-shift="-1,0">←</button>
+            <button class="btn-xs" data-shift="0,-1">↑</button>
+            <button class="btn-xs" data-shift="0,1">↓</button>
+            <button class="btn-xs" data-shift="1,0">→</button>
+          </div>
+
+          <div class="palette-list" id="paletteList"></div>
+        </div>
+
+        <!-- Вкладка 2: Трекер рядов -->
+        <div class="tab-pane" id="tab-tracker">
+          <div class="tracker-controls">
+            <label class="checkbox-row">
+              <input type="checkbox" id="chkTrackerActive" />
+              <span>Подсвечивать текущий ряд на схеме</span>
+            </label>
+            <div class="tracker-nav">
+              <button class="btn btn-secondary" id="btnPrevRow">↓ Пред.</button>
+              <div class="tracker-counter">
+                Ряд <strong id="lblCurRow">1</strong> / <span id="lblTotalRows">82</span>
+              </div>
+              <button class="btn btn-primary" id="btnNextRow">След. ↑</button>
+            </div>
+            <div class="tracker-dir" id="lblRowDirection">Справа налево (лицевой)</div>
+          </div>
+
+          <div class="row-breakdown" id="curRowBreakdown"></div>
+          <div class="row-list-title">Все ряды (клик — переход):</div>
+          <div class="row-list" id="rowList"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Модальное окно сохранённых проектов -->
+  <div class="modal-backdrop" id="projectsModal" hidden>
+    <div class="modal">
+      <div class="modal-header">
+        <h2>📁 Мои сохранённые схемы</h2>
+        <button class="btn-icon" id="btnCloseModal">✕</button>
+      </div>
+      <div class="modal-body" id="projectsListBody">Загрузка…</div>
+    </div>
+  </div>
+
+  <!-- Печатная область (используется при Печать / PDF) -->
+  <div id="printArea" class="print-only"></div>
+
+  <script src="/engine.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
