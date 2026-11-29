@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Заказ — Вариант 7.33 • Управление закупками • Рейтинг • SBA</title>
+  <title>Заказ — Вариант 7.34 • Управление закупками • Рейтинг • SBA</title>
   <link rel="icon" type="image/png" href="app-icon.png?v=8" />
   <link rel="stylesheet" href="styles.css?v=4.26" />
 </head>
@@ -32,7 +32,7 @@
         <div class="brand-title-row">
           <h1>Заказ</h1>
           <span class="brand-date" id="brandCurrentDate" title="Текущая дата"></span>
-          <span class="brand-date" id="brandVersion" title="Индекс сборки">Вариант 7.33</span>
+          <span class="brand-date" id="brandVersion" title="Индекс сборки">Вариант 7.34</span>
           <span class="file-meta"><span id="fileMetaLine">Загрузка ведомости…</span><span id="safetyStatus" role="status" aria-live="polite"></span></span>
         </div>
       </div>
@@ -80,6 +80,8 @@
             <button type="button" class="btn btn-beige" id="btnSaveFields" title="Сохранить всё, что настраивается вручную: ширины полей всех таблиц, почту и адреса копий, параметры «Конфигурации» (запас, горизонт и пр.), папки сохранения">Сохранить настройки</button>
             <button type="button" class="btn btn-beige" id="btnUpdateApp" title="Обновить программу по присланному файлу новой версии (EXE): программа сохранится, закроется, обновится и запустится снова">Обновление</button>
             <button type="button" class="btn btn-beige" id="btnConfigurePanel" aria-expanded="false" aria-controls="paramsPanel" title="Показать или скрыть режим планирования">Конфигурация</button>
+            <button type="button" class="btn btn-beige" id="btnDuplicates" title="Найти задвоенный товар на одном складе: одинаковые артикул, штрихкод или очень похожие названия (товар с продажами за 12 месяцев)">Задвоенный товар</button>
+            <button type="button" class="btn btn-beige" id="btnStaleProducts" title="Товар с остатком, который давно не продавался (новый товар и товар с выросшим остатком не показываются)">Неактуальный товар</button>
             <button type="button" class="btn btn-beige" id="btnSavePaths" title="Папки, куда сохраняются эталон и текущая ведомость">Указать путь сохранения</button>
             <button type="button" class="btn btn-beige" id="btnMailSettings" title="Параметры вашей почты для отправки заказов поставщикам">Настройка почты</button>
             <button type="button" class="btn btn-beige" id="btnOverstockTab" title="Открыть вкладку Неликвиды">Неликвиды <span class="tab-counter" id="cntTabOverstock">0</span></button>
@@ -825,9 +827,55 @@
     </div>
   </div>
 
+  <div id="dupModal" class="v4-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dupTitle">
+    <div class="v4-modal-card v4-modal-wide scan-modal-card">
+      <div class="v4-modal-head">
+        <div>
+          <h3 id="dupTitle">Задвоенный товар</h3>
+          <div class="v4-modal-sub">Пары одного и того же товара на одном складе. Учитывается только товар с продажами за последние 12 месяцев. Совпадение артикула, штрихкода или названия целиком — отметка «ОК» справа; похожее название — процент совпадения.</div>
+        </div>
+        <button type="button" class="btn btn-ghost icon-only" id="btnCloseDup" aria-label="Закрыть окно">✕</button>
+      </div>
+      <div class="scan-controls">
+        <label class="scan-field">Порог совпадения названий, %
+          <input type="text" inputmode="numeric" id="dupThreshold" value="85" />
+        </label>
+        <button type="button" class="btn btn-beige" id="btnDupRescan">Найти заново</button>
+        <span class="field-hint" id="dupCount"></span>
+      </div>
+      <div class="scan-results" id="dupResults"></div>
+      <div class="v4-modal-actions">
+        <button type="button" class="btn btn-modal-yes" id="btnDupOk">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="staleModal" class="v4-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="staleTitle">
+    <div class="v4-modal-card v4-modal-wide scan-modal-card">
+      <div class="v4-modal-head">
+        <div>
+          <h3 id="staleTitle">Неактуальный товар</h3>
+          <div class="v4-modal-sub" id="staleSub">Товар с остатком, который не продавался указанное число месяцев. Новый товар (ещё ни разу не продавался) не показывается.</div>
+        </div>
+        <button type="button" class="btn btn-ghost icon-only" id="btnCloseStale" aria-label="Закрыть окно">✕</button>
+      </div>
+      <div class="scan-controls">
+        <label class="scan-field">Не продавался, месяцев
+          <input type="text" inputmode="numeric" id="staleMonths" value="6" />
+        </label>
+        <button type="button" class="btn btn-beige" id="btnStaleRescan">Показать</button>
+        <span class="field-hint" id="staleCount"></span>
+      </div>
+      <div class="scan-results" id="staleResults"></div>
+      <div class="v4-modal-actions">
+        <button type="button" class="btn btn-modal-yes" id="btnStaleOk">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <script src="charts.js?v=19"></script>
-  <script src="app.js?v=5.50"></script>
+  <script src="app.js?v=5.51"></script>
   <script src="toolbar-layout.js?v=1"></script>
 </body>
 </html>
