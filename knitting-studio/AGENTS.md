@@ -35,17 +35,23 @@ knitting-studio/
 │       ├── server.go                   # HTTP-сервер, //go:embed web, API проектов /api/projects
 │       ├── server_test.go              # Автотесты HTTP API (health, CRUD проектов, валидация ID)
 │       └── web/
-│           ├── index.html              # 3-зонный интерфейс студии (настройки, холст, палитра/трекер)
+│           ├── index.html              # Интерфейс: «Схема по фото» + «Мотивы и сумки (Крючок)» + обрезка фото
 │           ├── styles.css              # Стилизация + @media print для печати/PDF
-│           ├── engine.js               # Чистый UMD/ES-модуль алгоритмов (работает в браузере и Node.js)
-│           ├── app.js                  # Контроллер холста, инструментов редактирования, экспорта и трекера
+│           ├── engine.js               # Алгоритмы конвертации фото в петли (браузер и Node.js)
+│           ├── motif.js                # Схемы мотивов крючком и сотовая раскладка сумки-хобо
+│           ├── app.js                  # Контроллер холста, Crop-редактора, мотивов и трекера
 │           └── favicon.png             # Иконка окна браузера (64x64)
+├── examples/
+│   ├── sumka_romashka_shema.png        # Готовая печатная схема сумки-хобо (38 цветочных мотивов)
+│   └── sumka_romashka_shema.svg        # Векторный вариант схемы сумки-хобо
 ├── installer/
 │   └── knitting-studio.nsi             # Скрипт NSIS-установщика Windows x64 (установка в %LOCALAPPDATA%)
 ├── tests/
-│   └── engine.test.mjs                 # Автотесты ядра алгоритмов на node --test
+│   ├── engine.test.mjs                 # Автотесты ядра фото-конвертера на node --test
+│   └── motif.test.mjs                  # Автотесты раскладки мотивов и сумок на node --test
 └── tools/
-    └── gen_icon.py                     # Генератор icon.ico и favicon.png (чистый Python stdlib)
+    ├── gen_icon.py                     # Генератор icon.ico и favicon.png (чистый Python stdlib)
+    └── gen_bag_chart.py                # Генератор печатной схемы сумки-хобо в SVG и PNG
 ```
 
 ---

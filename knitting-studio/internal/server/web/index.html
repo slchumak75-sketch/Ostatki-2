@@ -19,11 +19,18 @@
         </div>
       </div>
 
-      <div class="toolbar-group">
+      <div class="mode-switch" role="tablist" aria-label="Режим студии">
+        <button class="mode-pill active" data-appmode="photo">🖼️ Схема по фото</button>
+        <button class="mode-pill" data-appmode="motif">🌸 Мотивы и сумки (Крючок)</button>
+      </div>
+
+      <div class="toolbar-group photo-only-toolbar">
         <label class="btn btn-primary" title="Загрузить JPG, PNG, WebP или перетащить на холст">
           <span>📷 Загрузить картинку</span>
           <input type="file" id="fileInput" accept="image/*" hidden />
         </label>
+        <button class="btn btn-secondary" id="btnCropToggle" title="Выделить фрагмент на фото (например, только сумку или узор)">✂️ Обрезать фото</button>
+        <button class="btn btn-xs" id="btnCropReset" title="Вернуть исходное фото целиком" hidden>↺ Вся картинка</button>
         <select id="sampleSelect" class="select-compact" title="Быстрые примеры узоров">
           <option value="">Примеры узоров…</option>
           <option value="snowflake">❄️ Скандинавская снежинка</option>
@@ -33,7 +40,7 @@
         </select>
       </div>
 
-      <div class="toolbar-group tool-buttons" role="group" aria-label="Инструменты редактора">
+      <div class="toolbar-group tool-buttons photo-only-toolbar" role="group" aria-label="Инструменты редактора">
         <button class="btn-tool active" data-tool="brush" title="Кисть (B)">✏️ Кисть</button>
         <button class="btn-tool" data-tool="fill" title="Заливка области (G)">🪣 Заливка</button>
         <button class="btn-tool" data-tool="picker" title="Пипетка (I)">💧 Пипетка</button>
@@ -44,7 +51,7 @@
         <button class="btn-icon" id="btnMirrorH" title="Отразить схему по горизонтали">⇄</button>
       </div>
 
-      <div class="toolbar-group">
+      <div class="toolbar-group photo-only-toolbar">
         <select id="viewModeSelect" class="select-compact" title="Режим отображения схемы">
           <option value="color-symbol">🎨 Цвет + Символы</option>
           <option value="color">🟦 Только цвета</option>
@@ -61,9 +68,9 @@
       </div>
 
       <div class="toolbar-group toolbar-actions">
-        <button class="btn btn-secondary" id="btnSaveProject" title="Сохранить проект в библиотеку">💾 Сохранить</button>
-        <button class="btn btn-secondary" id="btnOpenProjects" title="Открыть сохранённые проекты">📁 Проекты</button>
-        <div class="dropdown">
+        <button class="btn btn-secondary photo-only-toolbar" id="btnSaveProject" title="Сохранить проект в библиотеку">💾 Сохранить</button>
+        <button class="btn btn-secondary photo-only-toolbar" id="btnOpenProjects" title="Открыть сохранённые проекты">📁 Проекты</button>
+        <div class="dropdown photo-only-toolbar">
           <button class="btn btn-accent" id="btnExportMenu">⬇ Экспорт ▾</button>
           <div class="dropdown-menu" id="exportMenu">
             <button id="expPng">🖼️ Скачать схему PNG (для телефона/печати)</button>
@@ -82,8 +89,8 @@
       </div>
     </header>
 
-    <!-- Основное рабочее пространство -->
-    <main class="workspace">
+    <!-- Основное рабочее пространство: Схема по фото -->
+    <main class="workspace" id="photoWorkspace">
       <!-- Левая панель настроек конвертации -->
       <aside class="panel panel-left">
         <section class="card">
@@ -273,6 +280,92 @@
         </div>
       </aside>
     </main>
+
+    <!-- Рабочее пространство: Мотивы и сумки (Крючок) -->
+    <main class="workspace workspace-motif" id="motifWorkspace" hidden>
+      <aside class="panel panel-left">
+        <section class="card">
+          <h3>🌸 Модель и размер сумки</h3>
+          <div class="field">
+            <label for="motifPresetSelect">Шаблон изделия</label>
+            <select id="motifPresetSelect"></select>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="inpPetalColor">Цвет лепестков</label>
+              <input type="color" id="inpPetalColor" value="#F5EFE2" class="color-wide" />
+            </div>
+            <div class="field">
+              <label for="inpCenterColor">Серединка</label>
+              <input type="color" id="inpCenterColor" value="#D9C8B0" class="color-wide" />
+            </div>
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkMotifNums" checked />
+            <span>Показывать номера мотивов (1..38)</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkMotifSeams" checked />
+            <span>Показывать линии стыков (дно, кольцо, плечо)</span>
+          </label>
+          <div class="size-badge" id="motifSummaryBadge">
+            38 мотивов · ~40 × 41 см · ~285 г пряжи
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>⬇️ Экспорт схемы сумки</h3>
+          <button class="btn btn-accent full-w" id="btnMotifPng">🖼️ Скачать полную схему (PNG)</button>
+          <button class="btn btn-secondary full-w" id="btnMotifSvg">📐 Скачать схему мотива (SVG)</button>
+          <button class="btn btn-secondary full-w" id="btnMotifTxt">📝 Инструкция и расчёт (.txt)</button>
+          <button class="btn btn-secondary full-w" id="btnMotifPrint">🖨️ Печать / PDF</button>
+        </section>
+
+        <section class="card">
+          <h3>🧶 Материалы и крючок</h3>
+          <div id="motifMaterialsBox" class="hint-info"></div>
+        </section>
+      </aside>
+
+      <section class="canvas-stage motif-stage">
+        <canvas id="motifCanvas"></canvas>
+      </section>
+
+      <aside class="panel panel-right motif-right">
+        <div class="card">
+          <h3>📖 Условные обозначения крючка</h3>
+          <div id="motifLegendList" class="legend-list"></div>
+        </div>
+        <div class="card">
+          <h3>🌼 Как вязать 1 цветок (по рядам)</h3>
+          <div id="motifRoundsList" class="rounds-list"></div>
+        </div>
+        <div class="card">
+          <h3>👜 Сборка сумки из мотивов</h3>
+          <ol class="assembly-steps" id="motifAssemblySteps"></ol>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Модальное окно обрезки исходного фото -->
+  <div class="modal-backdrop" id="cropModal" hidden>
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2>✂️ Выделите нужный фрагмент на фото (например, только сумку или узор)</h2>
+        <button class="btn-icon" id="btnCloseCrop">✕</button>
+      </div>
+      <div class="crop-body">
+        <canvas id="cropCanvas"></canvas>
+      </div>
+      <div class="modal-footer">
+        <span class="crop-hint">Зажмите левую кнопку мыши и обведите область</span>
+        <div class="toolbar-group">
+          <button class="btn btn-secondary" id="btnCancelCrop">Отмена</button>
+          <button class="btn btn-primary" id="btnApplyCrop">Применить обрезку</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Модальное окно сохранённых проектов -->
@@ -290,6 +383,7 @@
   <div id="printArea" class="print-only"></div>
 
   <script src="/engine.js"></script>
+  <script src="/motif.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
