@@ -820,6 +820,110 @@ html, body {
   color: var(--text-muted);
 }
 
+/* Contour Modal */
+.contour-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+}
+.contour-toolbar .btn.active {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+#contourCanvas {
+  cursor: crosshair;
+  max-width: 100%;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+}
+
+/* 3D Multi-View Workspace */
+.workspace-3d {
+  grid-template-columns: 290px 1fr;
+}
+.cutout-preview-box {
+  background: repeating-conic-gradient(#ece7de 0% 25%, #f9f6f1 0% 50%) 50% / 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+#model3dCutoutPreview {
+  max-width: 100%;
+  max-height: 125px;
+  border-radius: 4px;
+}
+.angle-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.stage-3d {
+  display: grid;
+  grid-template-rows: 1fr 190px;
+  gap: 10px;
+  padding: 10px;
+  overflow: hidden;
+  background: #ede7dc;
+}
+.stage-3d-main {
+  position: relative;
+  background: #f8f5ef;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: grab;
+}
+.stage-3d-main:active { cursor: grabbing; }
+.stage-3d-main canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.stage-3d-badge {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  pointer-events: none;
+}
+.stage-3d-sides {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.side-card {
+  background: #f8f5ef;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.15s, transform 0.12s;
+}
+.side-card:hover {
+  border-color: var(--primary);
+  transform: translateY(-2px);
+}
+.side-card canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 /* Print Styles */
 .print-only { display: none; }
 @media print {

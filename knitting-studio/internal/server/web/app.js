@@ -3,6 +3,8 @@
 
   const E = window.KnittingEngine;
   const M = window.MotifEngine;
+  const A = window.PhotoAnalyzer;
+  const P3D = window.Preview3D;
 
   const state = {
     appMode: 'photo',
@@ -15,9 +17,25 @@
     srcWidth: 0,
     srcHeight: 0,
     srcRgba: null,
+    hasUserUploadedPhoto: false,
+    photoAnalysis: null,
+    reliefData: null,
+    contourRgba: null,
+    contourWidth: 0,
+    contourHeight: 0,
+    contourPoly: [],
+
+    model3d: {
+      shape: 'bag',
+      wrapMode: 'repeat',
+      relief: 0.55,
+      baseHex: '#EDE5D8',
+      yawDeg: 0,
+      pitchDeg: 10
+    },
 
     motif: {
-      presetId: 'hobo_standard',
+      presetId: 'auto_photo',
       petalHex: '#F5EFE2',
       centerHex: '#D9C8B0',
       showNums: true,
@@ -89,6 +107,7 @@
   async function init() {
     populateSelects();
     initMotifStudio();
+    init3DStudio();
     bindEvents();
     await checkHealth();
     loadSample('snowflake');
@@ -165,14 +184,32 @@
   }
 
   function loadImageFile(file) {
-    if (!file || !file.type.startsWith('image/')) return;
+    if (!file) return;
+    const isImgMime = file.type && file.type.startsWith('image/');
+    const isImgExt = /\.(png|jpe?g|webp|gif|bmp|jfif|avif|svg|ico)$/i.test(file.name || '');
+    if (!isImgMime && !isImgExt && file.type !== '') {
+      $('statusInfo').textContent = `Неподдерживаемый тип файла: ${file.type || file.name}`;
+      return;
+    }
+
+    $('statusInfo').textContent = `Загрузка: ${file.name}…`;
     const reader = new FileReader();
+    reader.onerror = () => {
+      $('statusInfo').textContent = 'Ошибка чтения файла изображения';
+    };
     reader.onload = ev => {
       const img = new Image();
+      img.onerror = () => {
+        $('statusInfo').textContent = 'Не удалось декодировать картинку — попробуйте JPG или PNG';
+      };
       img.onload = () => {
         const maxDim = 900;
         let w = img.naturalWidth;
         let h = img.naturalHeight;
+        if (!w || !h) {
+          $('statusInfo').textContent = 'Пустое изображение';
+          return;
+        }
         if (w > maxDim || h > maxDim) {
           const scale = maxDim / Math.max(w, h);
           w = Math.round(w * scale);
@@ -188,15 +225,43 @@
         const imgData = octx.getImageData(0, 0, w, h);
 
         state.projectId = '';
-        state.projectTitle = file.name.replace(/\.[^.]+$/, '') || 'Моя схема';
+        state.projectTitle = (file.name || 'Моя схема').replace(/\.[^.]+$/, '') || 'Моя схема';
         $('projectNameDisplay').textContent = state.projectTitle;
         state.origRgba = imgData.data;
         state.origWidth = w;
         state.origHeight = h;
+        state.hasUserUploadedPhoto = true;
+        state.contourRgba = null;
+        state.contourPoly = [];
+
+        let useRgba = imgData.data;
+        let useW = w;
+        let useH = h;
         state.isCropped = false;
         $('btnCropReset').hidden = true;
-        setSourceImage(imgData.data, w, h);
+
+        // Авто-удаление тёмных/белых полос интерфейса, если загружен скриншот телефона
+        if (A) {
+          const bounds = A.detectScreenshotBounds(imgData.data, w, h);
+          if (bounds.isScreenshot && bounds.height < h - 10) {
+            const cropped = octx.getImageData(bounds.x, bounds.y, bounds.width, bounds.height);
+            useRgba = cropped.data;
+            useW = bounds.width;
+            useH = bounds.height;
+            state.isCropped = true;
+            $('btnCropReset').hidden = false;
+          }
+        }
+
+        setSourceImage(useRgba, useW, useH);
         reconvertFromSource(true);
+        if (state.appMode === 'model3d') {
+          render3DWorkspace();
+        } else if (state.appMode === 'motif') {
+          state.motif.presetId = 'auto_photo';
+          $('motifPresetSelect').value = 'auto_photo';
+          renderMotifWorkspace();
+        }
       };
       img.src = ev.target.result;
     };
@@ -207,6 +272,20 @@
     state.srcRgba = rgba;
     state.srcWidth = w;
     state.srcHeight = h;
+
+    if (A) {
+      state.photoAnalysis = A.analyzePhotoStructure(rgba, w, h);
+      if (state.photoAnalysis) {
+        state.model3d.baseHex = state.photoAnalysis.primaryHex;
+        if ($('inp3dBaseColor')) $('inp3dBaseColor').value = state.model3d.baseHex;
+        if (state.motif.presetId === 'auto_photo') {
+          state.motif.petalHex = state.photoAnalysis.primaryHex;
+          state.motif.centerHex = state.photoAnalysis.secondaryHex;
+          if ($('inpPetalColor')) $('inpPetalColor').value = state.motif.petalHex;
+          if ($('inpCenterColor')) $('inpCenterColor').value = state.motif.centerHex;
+        }
+      }
+    }
 
     // Draw reference preview
     const scale = Math.min(112 / w, 112 / h);
@@ -248,6 +327,7 @@
     state.height = chart.height;
     state.palette = chart.palette;
     state.grid = chart.grid;
+    state.reliefData = A ? A.buildReliefSymbolGrid(state.srcRgba, state.srcWidth, state.srcHeight, state.width, state.height) : null;
     state.activeColorIdx = Math.min(state.activeColorIdx, Math.max(0, state.palette.length - 1));
     state.currentRow = Math.min(state.currentRow, state.height);
     state.history = [];
@@ -378,7 +458,7 @@
       ? (state.height - state.currentRow)
       : (state.currentRow - 1);
 
-    const drawSymbols = (state.viewMode === 'color-symbol' || state.viewMode === 'bw-symbol') && cellW >= 10 && cellH >= 10;
+    const drawSymbols = (state.viewMode === 'color-symbol' || state.viewMode === 'bw-symbol' || state.viewMode === 'relief') && cellW >= 10 && cellH >= 10;
     if (drawSymbols) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -395,7 +475,16 @@
         const cIdx = state.grid[y * state.width + x];
         const pal = state.palette[cIdx] || { hex: '#FFFFFF', rgb: [255, 255, 255] };
 
-        if (state.viewMode === 'bw-symbol') {
+        if (state.viewMode === 'relief' && state.reliefData) {
+          const rIdx = state.reliefData.grid[y * state.width + x] || 0;
+          const rPal = state.reliefData.palette[rIdx] || { hex: '#F4F1EA', rgb: [244, 241, 234] };
+          ctx.fillStyle = rPal.hex;
+          ctx.fillRect(px, py, cellW + 0.4, cellH + 0.4);
+          if (drawSymbols) {
+            ctx.fillStyle = rIdx === 2 ? '#FFFFFF' : '#181818';
+            ctx.fillText(state.reliefData.symbols[rIdx] || '|', px + cellW / 2, py + cellH / 2 + 0.5);
+          }
+        } else if (state.viewMode === 'bw-symbol') {
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(px, py, cellW + 0.4, cellH + 0.4);
           if (drawSymbols) {
@@ -1073,16 +1162,22 @@
       ev.target.value = '';
     });
 
-    // Drag & Drop on stage
-    stage.addEventListener('dragover', ev => {
+    // Drag & Drop anywhere on window
+    document.body.addEventListener('dragover', ev => {
       ev.preventDefault();
-      $('dropOverlay').classList.add('visible');
+      if ($('dropOverlay')) $('dropOverlay').classList.add('visible');
     });
-    stage.addEventListener('dragleave', () => $('dropOverlay').classList.remove('visible'));
-    stage.addEventListener('drop', ev => {
+    document.body.addEventListener('dragleave', ev => {
+      if (ev.target === document.body || ev.relatedTarget === null) {
+        if ($('dropOverlay')) $('dropOverlay').classList.remove('visible');
+      }
+    });
+    document.body.addEventListener('drop', ev => {
       ev.preventDefault();
-      $('dropOverlay').classList.remove('visible');
-      if (ev.dataTransfer.files[0]) loadImageFile(ev.dataTransfer.files[0]);
+      if ($('dropOverlay')) $('dropOverlay').classList.remove('visible');
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]) {
+        loadImageFile(ev.dataTransfer.files[0]);
+      }
     });
 
     // Tools
@@ -1416,6 +1511,7 @@
 
     window.addEventListener('resize', () => {
       if (state.appMode === 'motif') renderMotifCanvas();
+      else if (state.appMode === 'model3d') render3DCanvases();
       else renderCanvas();
     });
 
@@ -1426,14 +1522,26 @@
       });
     });
 
+    // Contour Modal Events
+    $('btnContourToggle').addEventListener('click', openContourModal);
+    $('btn3dEditContour').addEventListener('click', openContourModal);
+    $('btnCloseContour').addEventListener('click', () => { $('contourModal').hidden = true; });
+    $('btnCancelContour').addEventListener('click', () => { $('contourModal').hidden = true; });
+    $('btnApplyContour3D').addEventListener('click', () => applyContourSelection('model3d'));
+    $('btnApplyContourChart').addEventListener('click', () => applyContourSelection('photo'));
+
     // Crop Modal Events
     $('btnCropToggle').addEventListener('click', openCropModal);
     $('btnCropReset').addEventListener('click', () => {
       if (!state.origRgba) return;
       state.isCropped = false;
+      state.contourRgba = null;
+      state.contourPoly = [];
       $('btnCropReset').hidden = true;
       setSourceImage(state.origRgba, state.origWidth, state.origHeight);
       reconvertFromSource(true);
+      if (state.appMode === 'model3d') render3DWorkspace();
+      else if (state.appMode === 'motif') renderMotifWorkspace();
     });
     $('btnCloseCrop').addEventListener('click', () => { $('cropModal').hidden = true; });
     $('btnCancelCrop').addEventListener('click', () => { $('cropModal').hidden = true; });
@@ -1441,23 +1549,389 @@
   }
 
   function switchAppMode(mode) {
-    state.appMode = mode === 'motif' ? 'motif' : 'photo';
+    state.appMode = (mode === 'motif' || mode === 'model3d') ? mode : 'photo';
     document.querySelectorAll('.mode-pill').forEach(p => {
       p.classList.toggle('active', p.dataset.appmode === state.appMode);
     });
-    const isMotif = state.appMode === 'motif';
-    $('photoWorkspace').hidden = isMotif;
-    $('motifWorkspace').hidden = !isMotif;
+    $('photoWorkspace').hidden = state.appMode !== 'photo';
+    $('model3dWorkspace').hidden = state.appMode !== 'model3d';
+    $('motifWorkspace').hidden = state.appMode !== 'motif';
+
     document.querySelectorAll('.photo-only-toolbar').forEach(el => {
-      el.hidden = isMotif;
+      el.hidden = state.appMode !== 'photo';
     });
-    if (isMotif) {
-      $('projectNameDisplay').textContent = 'Сумка из цветочных мотивов (крючок)';
+    if (state.appMode === 'motif') {
+      $('projectNameDisplay').textContent = state.hasUserUploadedPhoto && state.motif.presetId === 'auto_photo'
+        ? `Схема по фото: ${state.projectTitle}`
+        : 'Сумка из цветочных мотивов (крючок)';
       renderMotifWorkspace();
+    } else if (state.appMode === 'model3d') {
+      $('projectNameDisplay').textContent = `3D-модель: ${state.projectTitle}`;
+      render3DWorkspace();
     } else {
       $('projectNameDisplay').textContent = state.projectTitle;
       fitToScreen();
     }
+  }
+
+  // --- Contour Selection Modal (Lasso + Polygon) ---
+  const contourState = {
+    mode: 'freehand', // 'freehand' | 'poly'
+    drawing: false,
+    points: [], // normalized {x, y}
+    scale: 1
+  };
+
+  function openContourModal() {
+    if (!state.origRgba) return;
+    $('contourModal').hidden = false;
+    const cc = $('contourCanvas');
+    const maxW = 780, maxH = 500;
+    const scale = Math.min(1, maxW / state.origWidth, maxH / state.origHeight);
+    contourState.scale = scale;
+    cc.width = Math.max(1, Math.round(state.origWidth * scale));
+    cc.height = Math.max(1, Math.round(state.origHeight * scale));
+    contourState.points = state.contourPoly.length >= 3 ? state.contourPoly.slice() : [];
+
+    if (!cc.dataset.bound) {
+      cc.dataset.bound = '1';
+      $('btnContourFreehand').addEventListener('click', () => {
+        contourState.mode = 'freehand';
+        $('btnContourFreehand').classList.add('active');
+        $('btnContourPoly').classList.remove('active');
+        $('contourModeHint').textContent = 'Зажмите левую кнопку мыши и обведите изделие или узор по контуру';
+      });
+      $('btnContourPoly').addEventListener('click', () => {
+        contourState.mode = 'poly';
+        $('btnContourPoly').classList.add('active');
+        $('btnContourFreehand').classList.remove('active');
+        $('contourModeHint').textContent = 'Кликайте по контуру рисунка, чтобы расставить угловые точки';
+      });
+      $('btnContourUndo').addEventListener('click', () => {
+        if (contourState.mode === 'freehand') {
+          contourState.points = contourState.points.slice(0, Math.max(0, contourState.points.length - 8));
+        } else {
+          contourState.points.pop();
+        }
+        drawContourCanvas();
+      });
+      $('btnContourClear').addEventListener('click', () => {
+        contourState.points = [];
+        drawContourCanvas();
+      });
+
+      const toNorm = ev => {
+        const r = cc.getBoundingClientRect();
+        return {
+          x: Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)),
+          y: Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height))
+        };
+      };
+
+      cc.addEventListener('mousedown', ev => {
+        if (ev.button !== 0) return;
+        const pt = toNorm(ev);
+        if (contourState.mode === 'freehand') {
+          contourState.drawing = true;
+          contourState.points = [pt];
+        } else {
+          contourState.points.push(pt);
+        }
+        drawContourCanvas();
+      });
+
+      window.addEventListener('mousemove', ev => {
+        if (!contourState.drawing || contourState.mode !== 'freehand') return;
+        const pt = toNorm(ev);
+        const last = contourState.points[contourState.points.length - 1];
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.012) {
+          contourState.points.push(pt);
+          drawContourCanvas();
+        }
+      });
+
+      window.addEventListener('mouseup', () => {
+        contourState.drawing = false;
+      });
+    }
+    drawContourCanvas();
+  }
+
+  function drawContourCanvas() {
+    const cc = $('contourCanvas');
+    const c = cc.getContext('2d');
+    const tmp = document.createElement('canvas');
+    tmp.width = state.origWidth;
+    tmp.height = state.origHeight;
+    tmp.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(state.origRgba), state.origWidth, state.origHeight), 0, 0);
+
+    c.clearRect(0, 0, cc.width, cc.height);
+    c.drawImage(tmp, 0, 0, cc.width, cc.height);
+
+    const pts = contourState.points;
+    $('contourPointsInfo').textContent = `Точек контура: ${pts.length}`;
+
+    if (pts.length >= 2) {
+      if (pts.length >= 3) {
+        c.fillStyle = 'rgba(0, 0, 0, 0.48)';
+        c.fillRect(0, 0, cc.width, cc.height);
+        c.save();
+        c.beginPath();
+        pts.forEach((p, i) => {
+          const x = p.x * cc.width, y = p.y * cc.height;
+          if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+        });
+        c.closePath();
+        c.clip();
+        c.drawImage(tmp, 0, 0, cc.width, cc.height);
+        c.restore();
+      }
+
+      c.save();
+      c.strokeStyle = '#ff6b4a';
+      c.lineWidth = 2.5;
+      c.setLineDash([6, 4]);
+      c.beginPath();
+      pts.forEach((p, i) => {
+        const x = p.x * cc.width, y = p.y * cc.height;
+        if (i === 0) c.moveTo(x, y); else c.lineTo(x, y);
+      });
+      if (pts.length >= 3) c.closePath();
+      c.stroke();
+
+      if (contourState.mode === 'poly' || pts.length < 18) {
+        c.fillStyle = '#ffffff';
+        c.strokeStyle = '#c84b31';
+        c.setLineDash([]);
+        c.lineWidth = 2;
+        pts.forEach(p => {
+          c.beginPath();
+          c.arc(p.x * cc.width, p.y * cc.height, 4, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+        });
+      }
+      c.restore();
+    }
+  }
+
+  function applyContourSelection(targetMode) {
+    $('contourModal').hidden = true;
+    if (!state.origRgba || !P3D) return;
+
+    if (contourState.points.length >= 3) {
+      state.contourPoly = contourState.points.slice();
+      const cut = P3D.extractContourCutout(state.origRgba, state.origWidth, state.origHeight, state.contourPoly, [250, 247, 242]);
+      state.contourRgba = cut.rgba;
+      state.contourWidth = cut.width;
+      state.contourHeight = cut.height;
+      state.isCropped = true;
+      $('btnCropReset').hidden = false;
+      setSourceImage(cut.solidRgba, cut.width, cut.height);
+      reconvertFromSource(true);
+    } else {
+      // Если контур не нарисовали — используем текущее фото целиком
+      state.contourRgba = null;
+      state.contourPoly = [];
+    }
+
+    switchAppMode(targetMode || 'model3d');
+  }
+
+  // --- 3D Multi-View Studio ---
+  function init3DStudio() {
+    if (!P3D) return;
+    $('sel3dShape').addEventListener('change', ev => {
+      state.model3d.shape = ev.target.value;
+      render3DCanvases();
+    });
+    $('sel3dWrap').addEventListener('change', ev => {
+      state.model3d.wrapMode = ev.target.value;
+      render3DCanvases();
+    });
+    $('rng3dRelief').addEventListener('input', ev => {
+      state.model3d.relief = Number(ev.target.value) / 100;
+      $('lbl3dRelief').textContent = `${ev.target.value}%`;
+      render3DCanvases();
+    });
+    $('inp3dBaseColor').addEventListener('input', ev => {
+      state.model3d.baseHex = ev.target.value.toUpperCase();
+      render3DCanvases();
+    });
+
+    document.querySelectorAll('.angle-presets [data-yaw], .stage-3d-sides .side-card').forEach(el => {
+      el.addEventListener('click', () => {
+        state.model3d.yawDeg = Number(el.dataset.yaw) || 0;
+        state.model3d.pitchDeg = Number(el.dataset.pitch) || 8;
+        render3DCanvases();
+      });
+    });
+
+    // Interactive 360 drag rotation on main 3D canvas
+    const mc = $('canvas3dMain');
+    let drag3d = false, lastX = 0, lastY = 0;
+    mc.addEventListener('mousedown', ev => {
+      drag3d = true;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+    });
+    window.addEventListener('mousemove', ev => {
+      if (!drag3d) return;
+      const dx = ev.clientX - lastX;
+      const dy = ev.clientY - lastY;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      state.model3d.yawDeg = (state.model3d.yawDeg + dx * 0.65) % 360;
+      state.model3d.pitchDeg = Math.max(-45, Math.min(55, state.model3d.pitchDeg + dy * 0.4));
+      render3DMainOnly();
+    });
+    window.addEventListener('mouseup', () => { drag3d = false; });
+
+    $('btn3dToChart').addEventListener('click', () => {
+      reconvertFromSource(true);
+      switchAppMode('photo');
+    });
+    $('btn3dToMotif').addEventListener('click', () => {
+      state.motif.presetId = 'auto_photo';
+      if ($('motifPresetSelect')) $('motifPresetSelect').value = 'auto_photo';
+      switchAppMode('motif');
+    });
+    $('btn3dExportPng').addEventListener('click', export3DAllSidesPNG);
+  }
+
+  function get3DTexture() {
+    if (state.contourRgba) {
+      return {
+        rgba: state.contourRgba,
+        width: state.contourWidth,
+        height: state.contourHeight,
+        avgYarnRgb: E.hexToRgb(state.model3d.baseHex)
+      };
+    }
+    if (state.srcRgba) {
+      return {
+        rgba: state.srcRgba,
+        width: state.srcWidth,
+        height: state.srcHeight,
+        avgYarnRgb: E.hexToRgb(state.model3d.baseHex)
+      };
+    }
+    return null;
+  }
+
+  function render3DWorkspace() {
+    const tex = get3DTexture();
+    const prev = $('model3dCutoutPreview');
+    if (prev && tex) {
+      const pctx = prev.getContext('2d');
+      pctx.clearRect(0, 0, prev.width, prev.height);
+      const tmp = document.createElement('canvas');
+      tmp.width = tex.width;
+      tmp.height = tex.height;
+      tmp.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(tex.rgba), tex.width, tex.height), 0, 0);
+      const sc = Math.min(prev.width / tex.width, prev.height / tex.height);
+      const dw = tex.width * sc, dh = tex.height * sc;
+      pctx.drawImage(tmp, (prev.width - dw) / 2, (prev.height - dh) / 2, dw, dh);
+    }
+    if (state.contourPoly.length >= 3) {
+      $('model3dStatusHint').textContent = `Выделен контур (${state.contourWidth}×${state.contourHeight} px). Нажмите «Сделать схему петель по модели» для расчёта петель.`;
+    } else {
+      $('model3dStatusHint').textContent = 'Сейчас показана вся картинка целиком. Нажмите «Выделить контуром», чтобы вырезать только изделие или мотив.';
+    }
+    render3DCanvases();
+  }
+
+  function render3DMainOnly() {
+    if (!P3D) return;
+    const tex = get3DTexture();
+    const baseRgb = E.hexToRgb(state.model3d.baseHex);
+    const mc = $('canvas3dMain');
+    if (!mc) return;
+    const rect = mc.parentElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = window.devicePixelRatio || 1;
+    mc.width = Math.floor(rect.width * dpr);
+    mc.height = Math.floor(rect.height * dpr);
+    const c = mc.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    P3D.render3DPreview(c, rect.width, rect.height, tex, {
+      shape: state.model3d.shape,
+      yawDeg: state.model3d.yawDeg,
+      pitchDeg: state.model3d.pitchDeg,
+      wrapMode: state.model3d.wrapMode,
+      relief: state.model3d.relief,
+      baseRgb,
+      label: `Ракурс: ${Math.round(state.model3d.yawDeg)}°`
+    });
+  }
+
+  function render3DCanvases() {
+    if (!P3D) return;
+    render3DMainOnly();
+    const tex = get3DTexture();
+    const baseRgb = E.hexToRgb(state.model3d.baseHex);
+    const sides = [
+      { id: 'canvas3dFront', yaw: 0, label: 'Спереди (0°)' },
+      { id: 'canvas3dRight', yaw: 90, label: 'Справа (90°)' },
+      { id: 'canvas3dBack', yaw: 180, label: 'Сзади (180°)' },
+      { id: 'canvas3dLeft', yaw: -90, label: 'Слева (-90°)' }
+    ];
+    sides.forEach(s => {
+      const sc = $(s.id);
+      if (!sc) return;
+      const rect = sc.parentElement.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const dpr = window.devicePixelRatio || 1;
+      sc.width = Math.floor(rect.width * dpr);
+      sc.height = Math.floor(rect.height * dpr);
+      const c = sc.getContext('2d');
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      P3D.render3DPreview(c, rect.width, rect.height, tex, {
+        shape: state.model3d.shape,
+        yawDeg: s.yaw,
+        pitchDeg: 8,
+        wrapMode: state.model3d.wrapMode,
+        relief: state.model3d.relief,
+        baseRgb,
+        label: s.label
+      });
+    });
+  }
+
+  function export3DAllSidesPNG() {
+    if (!P3D) return;
+    const tex = get3DTexture();
+    const baseRgb = E.hexToRgb(state.model3d.baseHex);
+    const out = document.createElement('canvas');
+    out.width = 1600;
+    out.height = 460;
+    const c = out.getContext('2d');
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, out.width, out.height);
+    const views = [
+      { yaw: 0, label: 'Спереди' },
+      { yaw: 90, label: 'Сбоку (справа)' },
+      { yaw: 180, label: 'Сзади' },
+      { yaw: -90, label: 'Сбоку (слева)' }
+    ];
+    views.forEach((v, i) => {
+      const sub = document.createElement('canvas');
+      sub.width = 400;
+      sub.height = 460;
+      P3D.render3DPreview(sub.getContext('2d'), 400, 460, tex, {
+        shape: state.model3d.shape,
+        yawDeg: v.yaw,
+        pitchDeg: 8,
+        wrapMode: state.model3d.wrapMode,
+        relief: state.model3d.relief,
+        baseRgb,
+        label: v.label
+      });
+      c.drawImage(sub, i * 400, 0);
+    });
+    out.toBlob(blob => {
+      if (blob) downloadBlob(blob, `${safeFilename(state.projectTitle)}_3D_4_storony.png`);
+    }, 'image/png');
   }
 
   // --- Crop Modal Logic ---
@@ -1564,18 +2038,57 @@
   }
 
   // --- Motif & Bag Crochet Studio ---
+  function getActiveMotifLayout() {
+    if (state.motif.presetId === 'auto_photo' && A && state.photoAnalysis && state.hasUserUploadedPhoto) {
+      const dyn = A.buildDynamicLayoutFromAnalysis(state.photoAnalysis);
+      return {
+        isPhotoDriven: true,
+        motifShape: dyn.motifShape,
+        analysis: dyn.analysis,
+        totalMotifs: dyn.totalMotifs,
+        widthCm: dyn.widthCm,
+        heightCm: dyn.heightCm,
+        yarnGrams: dyn.yarnGrams,
+        nodes: dyn.nodes,
+        preset: {
+          id: 'auto_photo',
+          name: `Авто по фото: ${state.projectTitle}`,
+          cols: dyn.cols * 2,
+          bodyRows: dyn.rows,
+          strapPattern: [Math.max(1, Math.floor(dyn.cols / 2))],
+          motifDiameterCm: 8.0,
+          yarnRec: 'Хлопок / полухлопок (125–160 м / 50 г)',
+          hookSize: '3.0–3.5 мм'
+        }
+      };
+    }
+    const fallbackId = state.motif.presetId === 'auto_photo' ? 'hobo_standard' : state.motif.presetId;
+    return M.generateHoboBagLayout(fallbackId);
+  }
+
   function initMotifStudio() {
     if (!M) return;
     const sel = $('motifPresetSelect');
+    const autoOpt = document.createElement('option');
+    autoOpt.value = 'auto_photo';
+    autoOpt.textContent = '✨ Авто по загруженному фото';
+    sel.appendChild(autoOpt);
     M.BAG_PRESETS.forEach(p => {
       const opt = document.createElement('option');
       opt.value = p.id;
       opt.textContent = p.name;
       sel.appendChild(opt);
     });
+    sel.value = state.motif.presetId;
 
     sel.addEventListener('change', ev => {
       state.motif.presetId = ev.target.value;
+      if (state.motif.presetId === 'auto_photo' && state.photoAnalysis) {
+        state.motif.petalHex = state.photoAnalysis.primaryHex;
+        state.motif.centerHex = state.photoAnalysis.secondaryHex;
+        $('inpPetalColor').value = state.motif.petalHex;
+        $('inpCenterColor').value = state.motif.centerHex;
+      }
       renderMotifWorkspace();
     });
     $('inpPetalColor').addEventListener('input', ev => {
@@ -1598,9 +2111,9 @@
     $('btnMotifPng').addEventListener('click', exportMotifPNG);
     $('btnMotifSvg').addEventListener('click', exportMotifSVG);
     $('btnMotifTxt').addEventListener('click', () => {
-      const layout = M.generateHoboBagLayout(state.motif.presetId);
+      const layout = getActiveMotifLayout();
       const txt = M.generateBagTextInstructions(layout, state.motif.petalHex, state.motif.centerHex);
-      downloadBlob(new Blob([txt], { type: 'text/plain;charset=utf-8' }), 'sumka_motivy_instrukciya.txt');
+      downloadBlob(new Blob([txt], { type: 'text/plain;charset=utf-8' }), `${safeFilename(state.projectTitle)}_motivy.txt`);
     });
     $('btnMotifPrint').addEventListener('click', () => {
       const off = buildMotifExportCanvas();
@@ -1611,12 +2124,15 @@
   }
 
   function renderMotifWorkspace() {
-    const layout = M.generateHoboBagLayout(state.motif.presetId);
+    const layout = getActiveMotifLayout();
     const p = layout.preset;
+    const styleNote = layout.isPhotoDriven && layout.analysis
+      ? ` · ${layout.analysis.styleLabel}`
+      : '';
     $('motifSummaryBadge').innerHTML =
-      `<strong>${layout.totalMotifs} мотивов</strong> · ~${layout.widthCm} × ${layout.heightCm} см · ~${layout.yarnGrams} г`;
+      `<strong>${layout.totalMotifs} мотивов</strong> · ~${layout.widthCm} × ${layout.heightCm} см · ~${layout.yarnGrams} г${styleNote}`;
     $('motifMaterialsBox').innerHTML =
-      `<strong>Пряжа:</strong> ${p.yarnRec}<br/><strong>Крючок:</strong> ${p.hookSize}<br/><strong>Диаметр 1 цветка:</strong> ~${p.motifDiameterCm} см`;
+      `<strong>Пряжа:</strong> ${p.yarnRec}<br/><strong>Крючок:</strong> ${p.hookSize}<br/><strong>Размер 1 мотива:</strong> ~${p.motifDiameterCm} см`;
 
     const leg = $('motifLegendList');
     leg.innerHTML = '';
@@ -1638,13 +2154,21 @@
 
     const steps = $('motifAssemblySteps');
     steps.innerHTML = '';
-    [
-      `Свяжите <strong>${layout.totalMotifs}</strong> шестилепестковых мотивов (соединение удобно выполнять сразу во 2-м ряду в центральную петлю арки соседнего цветка).`,
-      `Соберите <strong>корпус в кольцо</strong>: ${p.bodyRows} ряда по ${p.cols} мотивов в окружности (крайний правый столбец стыкуется с первым).`,
-      `Сложите нижний ряд пополам и <strong>соедините дно</strong>: ${Math.floor(p.cols / 2)} передних мотивов с ${Math.floor(p.cols / 2)} задними.`,
-      `Надвяжите <strong>лямки</strong> по центру спереди и сзади с плавным сужением (${p.strapPattern.join(' → ')} мотивов).`,
-      `Соедините верхние мотивы передней и задней лямок на плече, при желании обвяжите край проймы 1 рядом СБН.`
-    ].forEach(html => {
+    const stepsList = layout.isPhotoDriven
+      ? [
+          `Определено по фото «<strong>${escapeHtml(state.projectTitle)}</strong>»: ${layout.analysis.styleLabel}.`,
+          `Цвета пряжи из фото: основной <code>${state.motif.petalHex}</code>, акцент <code>${state.motif.centerHex}</code>.`,
+          `Сетка раскладки по пропорциям фото: <strong>${Math.floor(p.cols / 2)} × ${p.bodyRows}</strong> мотивов на каждую сторону (всего <strong>${layout.totalMotifs}</strong> шт.).`,
+          `Соединяйте мотивы в последнем ряду за арки/углы, затем сшейте переднюю и заднюю панели.`
+        ]
+      : [
+          `Свяжите <strong>${layout.totalMotifs}</strong> шестилепестковых мотивов (соединение удобно выполнять сразу во 2-м ряду в центральную петлю арки соседнего цветка).`,
+          `Соберите <strong>корпус в кольцо</strong>: ${p.bodyRows} ряда по ${p.cols} мотивов в окружности (крайний правый столбец стыкуется с первым).`,
+          `Сложите нижний ряд пополам и <strong>соедините дно</strong>: ${Math.floor(p.cols / 2)} передних мотивов с ${Math.floor(p.cols / 2)} задними.`,
+          `Надвяжите <strong>лямки</strong> по центру спереди и сзади с плавным сужением (${p.strapPattern.join(' → ')} мотивов).`,
+          `Соедините верхние мотивы передней и задней лямок на плече, при желании обвяжите край проймы 1 рядом СБН.`
+        ];
+    stepsList.forEach(html => {
       const li = document.createElement('li');
       li.innerHTML = html;
       steps.appendChild(li);
@@ -1679,16 +2203,16 @@
   function exportMotifPNG() {
     const off = buildMotifExportCanvas();
     off.toBlob(blob => {
-      if (blob) downloadBlob(blob, 'sumka_romashka_shema.png');
+      if (blob) downloadBlob(blob, `${safeFilename(state.projectTitle)}_shema_motivy.png`);
     }, 'image/png');
   }
 
   function exportMotifSVG() {
-    const layout = M.generateHoboBagLayout(state.motif.presetId);
+    const layout = getActiveMotifLayout();
     const w = 1200, h = 760;
     const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
       `<rect width="100%" height="100%" fill="#ffffff"/>`,
-      `<text x="40" y="42" font-family="Segoe UI, sans-serif" font-size="22" font-weight="bold" fill="#1f242b">${layout.preset.name}</text>`
+      `<text x="40" y="42" font-family="Segoe UI, sans-serif" font-size="22" font-weight="bold" fill="#1f242b">${escapeHtml(layout.preset.name)}</text>`
     ];
     // Flower motif center at (270, 410)
     const cx = 270, cy = 410;
@@ -1707,22 +2231,25 @@
     }
     parts.push(`<circle cx="${cx}" cy="${cy}" r="18" fill="${state.motif.centerHex}" stroke="#555" stroke-width="1.5"/>`);
 
-    // Hex grid on right
-    const cols = layout.preset.cols;
-    const maxRow = Math.max(...layout.nodes.map(n => n.row));
+    // Hex / dynamic grid on right
+    const cols = layout.isPhotoDriven ? Math.floor(layout.preset.cols / 2) : layout.preset.cols;
     const r = Math.min(28, 560 / (cols * 1.9));
     const dx = r * Math.sqrt(3);
     const dy = r * 1.55;
     const ox = 560, oy = 640;
 
     layout.nodes.forEach(n => {
-      const x = ox + n.col * dx + (n.row % 2) * (dx / 2);
+      const x = ox + n.col * dx + ((layout.motifShape !== 'granny-square' && layout.motifShape !== 'filet-square') ? (n.row % 2) * (dx / 2) : 0);
       const y = oy - n.row * dy;
-      for (let p = 0; p < 6; p++) {
-        const a = (p * Math.PI * 2) / 6;
-        const px = x + Math.cos(a) * (r * 0.56);
-        const py = y + Math.sin(a) * (r * 0.56);
-        parts.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${(r * 0.34).toFixed(1)}" fill="${state.motif.petalHex}" stroke="#6b5e52" stroke-width="1"/>`);
+      if (layout.motifShape === 'granny-square' || layout.motifShape === 'filet-square') {
+        parts.push(`<rect x="${(x - r * 0.72).toFixed(1)}" y="${(y - r * 0.72).toFixed(1)}" width="${(r * 1.44).toFixed(1)}" height="${(r * 1.44).toFixed(1)}" rx="4" fill="${state.motif.petalHex}" stroke="#6b5e52" stroke-width="1.4"/>`);
+      } else {
+        for (let p = 0; p < 6; p++) {
+          const a = (p * Math.PI * 2) / 6;
+          const px = x + Math.cos(a) * (r * 0.56);
+          const py = y + Math.sin(a) * (r * 0.56);
+          parts.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${(r * 0.34).toFixed(1)}" fill="${state.motif.petalHex}" stroke="#6b5e52" stroke-width="1"/>`);
+        }
       }
       parts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r * 0.28).toFixed(1)}" fill="${state.motif.centerHex}" stroke="#6b5e52" stroke-width="1"/>`);
       if (state.motif.showNums) {
@@ -1730,17 +2257,17 @@
       }
     });
     parts.push('</svg>');
-    downloadBlob(new Blob([parts.join('\n')], { type: 'image/svg+xml;charset=utf-8' }), 'sumka_romashka_shema.svg');
+    downloadBlob(new Blob([parts.join('\n')], { type: 'image/svg+xml;charset=utf-8' }), `${safeFilename(state.projectTitle)}_shema.svg`);
   }
 
   function drawMotifScene(c, width, height) {
-    const layout = M.generateHoboBagLayout(state.motif.presetId);
+    const layout = getActiveMotifLayout();
     c.fillStyle = '#fbf9f5';
     c.fillRect(0, 0, width, height);
 
     const splitX = Math.round(width * 0.40);
 
-    // Card 1: Flower Motif Symbol Diagram
+    // Card 1: Motif Diagram (+ Photo inset if photo-driven)
     c.fillStyle = '#ffffff';
     c.strokeStyle = '#ddd3c5';
     c.lineWidth = 1.5;
@@ -1750,18 +2277,56 @@
     c.fillStyle = '#1f242b';
     c.font = 'bold 16px "Segoe UI", sans-serif';
     c.textAlign = 'left';
-    c.fillText('1. Схема цветочного мотива (крючок)', 32, 44);
+    const isSquare = layout.motifShape === 'granny-square' || layout.motifShape === 'filet-square';
+    c.fillText(isSquare ? '1. Схема квадратного мотива (крючок)' : '1. Схема цветочного мотива (крючок)', 32, 44);
     c.font = '12px "Segoe UI", sans-serif';
     c.fillStyle = '#666c75';
-    c.fillText('6 лепестков (кластеры 4 ССН) + арки из 3 ВП + стыки (•)', 32, 64);
+    c.fillText(
+      layout.isPhotoDriven && layout.analysis
+        ? `${layout.analysis.styleLabel} · цвета из фото`
+        : '6 лепестков (кластеры 4 ССН) + арки из 3 ВП + стыки (•)',
+      32, 64
+    );
 
     const fcx = 16 + (splitX - 24) / 2;
     const fcy = height / 2 + 12;
     const scaleR = Math.min((splitX - 90) / 2, (height - 150) / 2, 165);
 
-    drawCrochetMotifDiagram(c, fcx, fcy, scaleR, state.motif.petalHex, state.motif.centerHex);
+    if (isSquare) {
+      drawSquareMotifDiagram(c, fcx, fcy, scaleR, state.motif.petalHex, state.motif.centerHex);
+    } else {
+      drawCrochetMotifDiagram(c, fcx, fcy, scaleR, state.motif.petalHex, state.motif.centerHex);
+    }
 
-    // Card 2: Bag Assembly Honeycomb Map
+    // Photo thumbnail + extracted color swatches in corner when photo-driven
+    if (layout.isPhotoDriven && state.srcRgba) {
+      const thumbSize = 68;
+      const tx = 30;
+      const ty = height - thumbSize - 32;
+      const tmp = document.createElement('canvas');
+      tmp.width = state.srcWidth;
+      tmp.height = state.srcHeight;
+      tmp.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(state.srcRgba), state.srcWidth, state.srcHeight), 0, 0);
+      c.save();
+      c.strokeStyle = '#c9bdb0';
+      c.strokeRect(tx - 1, ty - 1, thumbSize + 2, thumbSize + 2);
+      c.drawImage(tmp, tx, ty, thumbSize, thumbSize);
+      // Dominant color swatches next to thumbnail
+      const cols = (layout.analysis && layout.analysis.dominantColors) || [];
+      cols.slice(0, 4).forEach((col, i) => {
+        c.fillStyle = col.hex;
+        c.fillRect(tx + thumbSize + 8 + i * 20, ty + 2, 16, 16);
+        c.strokeStyle = '#6b5e52';
+        c.strokeRect(tx + thumbSize + 8 + i * 20, ty + 2, 16, 16);
+      });
+      c.fillStyle = '#444b54';
+      c.font = '10.5px "Segoe UI", sans-serif';
+      c.textAlign = 'left';
+      c.fillText('Источник фото и палитра', tx + thumbSize + 8, ty + 34);
+      c.restore();
+    }
+
+    // Card 2: Assembly Map
     const rx = splitX + 8;
     const rw = width - rx - 16;
     c.fillStyle = '#ffffff';
@@ -1772,12 +2337,106 @@
     c.fillStyle = '#1f242b';
     c.font = 'bold 16px "Segoe UI", sans-serif';
     c.textAlign = 'left';
-    c.fillText(`2. Раскладка мотивов сумки (${layout.totalMotifs} шт.)`, rx + 18, 44);
+    c.fillText(
+      layout.isPhotoDriven
+        ? `2. Раскладка по фото (${layout.totalMotifs} мотивов)`
+        : `2. Раскладка мотивов сумки (${layout.totalMotifs} шт.)`,
+      rx + 18, 44
+    );
     c.font = '12px "Segoe UI", sans-serif';
     c.fillStyle = '#666c75';
     c.fillText(`Передняя и задняя части в развёртке · ~${layout.widthCm} × ${layout.heightCm} см`, rx + 18, 64);
 
-    drawHoboBagDiagram(c, rx + 24, 86, rw - 48, height - 130, layout);
+    if (layout.isPhotoDriven) {
+      drawDynamicPhotoMotifGrid(c, rx + 24, 86, rw - 48, height - 130, layout);
+    } else {
+      drawHoboBagDiagram(c, rx + 24, 86, rw - 48, height - 130, layout);
+    }
+  }
+
+  function drawSquareMotifDiagram(c, cx, cy, R, petalHex, centerHex) {
+    c.save();
+    c.fillStyle = petalHex;
+    c.strokeStyle = '#8b7b6b';
+    c.lineWidth = 1.6;
+    c.fillRect(cx - R * 0.78, cy - R * 0.78, R * 1.56, R * 1.56);
+    c.strokeRect(cx - R * 0.78, cy - R * 0.78, R * 1.56, R * 1.56);
+    c.strokeStyle = '#2d5a7b';
+    c.strokeRect(cx - R * 0.52, cy - R * 0.52, R * 1.04, R * 1.04);
+    c.fillStyle = centerHex;
+    c.strokeStyle = '#c84b31';
+    c.beginPath();
+    c.arc(cx, cy, R * 0.24, 0, Math.PI * 2);
+    c.fill();
+    c.stroke();
+    c.fillStyle = '#1f242b';
+    c.font = 'bold 14px Consolas, monospace';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText('◎', cx, cy);
+    c.fillStyle = '#444b54';
+    c.font = '11.5px "Segoe UI", sans-serif';
+    c.fillText('Бабушкин квадрат / филейный раппорт (3 ряда ССН + ВП)', cx, cy + R + 22);
+    c.restore();
+  }
+
+  function drawDynamicPhotoMotifGrid(c, boxX, boxY, boxW, boxH, layout) {
+    const cols = Math.floor(layout.preset.cols / 2);
+    const rows = layout.preset.bodyRows;
+    const halfW = (boxW - 32) / 2;
+    const cell = Math.min(halfW / cols, (boxH - 40) / rows, 64);
+    const panelW = cols * cell;
+    const panelH = rows * cell;
+    const startY = boxY + (boxH - panelH) / 2;
+
+    ['ПЕРЕДНЯЯ ПАНЕЛЬ', 'ЗАДНЯЯ ПАНЕЛЬ'].forEach((label, sideIdx) => {
+      const startX = boxX + sideIdx * (halfW + 32) + (halfW - panelW) / 2;
+      c.fillStyle = '#2d5a7b';
+      c.font = 'bold 12px "Segoe UI", sans-serif';
+      c.textAlign = 'center';
+      c.fillText(label, startX + panelW / 2, startY - 12);
+
+      let id = sideIdx * cols * rows + 1;
+      for (let r = 0; r < rows; r++) {
+        for (let col = 0; col < cols; col++) {
+          const x = startX + col * cell + cell / 2;
+          const y = startY + (rows - 1 - r) * cell + cell / 2;
+          const rad = cell * 0.42;
+          if (layout.motifShape === 'flower-hex') {
+            for (let p = 0; p < 6; p++) {
+              const a = (p * Math.PI * 2) / 6;
+              c.fillStyle = state.motif.petalHex;
+              c.strokeStyle = '#7b6f63';
+              c.lineWidth = 1;
+              c.beginPath();
+              c.arc(x + Math.cos(a) * rad * 0.54, y + Math.sin(a) * rad * 0.54, rad * 0.34, 0, Math.PI * 2);
+              c.fill();
+              c.stroke();
+            }
+          } else {
+            c.fillStyle = state.motif.petalHex;
+            c.strokeStyle = '#7b6f63';
+            c.lineWidth = 1.2;
+            c.fillRect(x - rad * 0.86, y - rad * 0.86, rad * 1.72, rad * 1.72);
+            c.strokeRect(x - rad * 0.86, y - rad * 0.86, rad * 1.72, rad * 1.72);
+          }
+          c.fillStyle = state.motif.centerHex;
+          c.beginPath();
+          c.arc(x, y, rad * 0.28, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+
+          if (state.motif.showNums) {
+            c.fillStyle = '#1f242b';
+            c.font = `bold ${Math.max(9, Math.round(rad * 0.35))}px Consolas, monospace`;
+            c.textAlign = 'center';
+            c.textBaseline = 'middle';
+            c.fillText(String(id), x, y + 0.5);
+          }
+          id++;
+        }
+      }
+    });
   }
 
   function drawCrochetMotifDiagram(c, cx, cy, R, petalHex, centerHex) {

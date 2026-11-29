@@ -21,17 +21,19 @@
 
       <div class="mode-switch" role="tablist" aria-label="Режим студии">
         <button class="mode-pill active" data-appmode="photo">🖼️ Схема по фото</button>
+        <button class="mode-pill" data-appmode="model3d">🧊 3D-модель (все стороны)</button>
         <button class="mode-pill" data-appmode="motif">🌸 Мотивы и сумки (Крючок)</button>
       </div>
 
-      <div class="toolbar-group photo-only-toolbar">
-        <label class="btn btn-primary" title="Загрузить JPG, PNG, WebP или перетащить на холст">
+      <div class="toolbar-group">
+        <label class="btn btn-primary" title="Загрузить JPG, PNG, WebP или перетащить на окно">
           <span>📷 Загрузить картинку</span>
           <input type="file" id="fileInput" accept="image/*" hidden />
         </label>
-        <button class="btn btn-secondary" id="btnCropToggle" title="Выделить фрагмент на фото (например, только сумку или узор)">✂️ Обрезать фото</button>
+        <button class="btn btn-accent" id="btnContourToggle" title="Обвести рисунок контурной линией и смоделировать со всех сторон">✏️ Выделить контуром</button>
+        <button class="btn btn-secondary" id="btnCropToggle" title="Прямоугольная обрезка фрагмента">✂️ Обрезать</button>
         <button class="btn btn-xs" id="btnCropReset" title="Вернуть исходное фото целиком" hidden>↺ Вся картинка</button>
-        <select id="sampleSelect" class="select-compact" title="Быстрые примеры узоров">
+        <select id="sampleSelect" class="select-compact photo-only-toolbar" title="Быстрые примеры узоров">
           <option value="">Примеры узоров…</option>
           <option value="snowflake">❄️ Скандинавская снежинка</option>
           <option value="cat">🐱 Котик в шарфе</option>
@@ -57,6 +59,7 @@
           <option value="color">🟦 Только цвета</option>
           <option value="bw-symbol">🖨️ Ч/Б Символы (печать)</option>
           <option value="knit-v">🧶 Имитация петель (V)</option>
+          <option value="relief">🪡 Рельеф / Ажур (по контурам)</option>
         </select>
 
         <div class="zoom-box">
@@ -281,6 +284,88 @@
       </aside>
     </main>
 
+    <!-- Рабочее пространство: 3D-модель изделия со всех сторон -->
+    <main class="workspace workspace-3d" id="model3dWorkspace" hidden>
+      <aside class="panel panel-left">
+        <section class="card">
+          <h3>✏️ Выделенный рисунок</h3>
+          <div class="cutout-preview-box">
+            <canvas id="model3dCutoutPreview" width="160" height="120"></canvas>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-secondary full-w" id="btn3dEditContour">✏️ Выделить контуром заново</button>
+          </div>
+          <div class="hint-info" id="model3dStatusHint">
+            Обведите узор или изделие контуром — он натянется на 3D-модель со всех сторон.
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>🧊 Форма и нанесение</h3>
+          <div class="field">
+            <label for="sel3dShape">Форма изделия</label>
+            <select id="sel3dShape">
+              <option value="bag">👜 Сумка-хобо</option>
+              <option value="sweater">🧶 Свитер / Джемпер</option>
+              <option value="cushion">🛋️ Подушка / Панно</option>
+              <option value="scarf">🧣 Шарф / Полотно</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sel3dWrap">Узор по сторонам</label>
+            <select id="sel3dWrap">
+              <option value="repeat">Повторять по кругу (все стороны)</option>
+              <option value="mirror">Зеркально перед / спинка</option>
+              <option value="single">Только спереди + фон по бокам</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rng3dRelief">Фактура вязки (рельеф): <strong id="lbl3dRelief">55%</strong></label>
+            <input type="range" id="rng3dRelief" min="0" max="100" value="55" />
+          </div>
+          <div class="field">
+            <label for="inp3dBaseColor">Цвет основной пряжи (бока/ручки)</label>
+            <input type="color" id="inp3dBaseColor" value="#EDE5D8" class="color-wide" />
+          </div>
+          <div class="angle-presets">
+            <button class="btn btn-xs" data-yaw="0" data-pitch="8">Спереди</button>
+            <button class="btn btn-xs" data-yaw="90" data-pitch="8">Справа</button>
+            <button class="btn btn-xs" data-yaw="180" data-pitch="8">Сзади</button>
+            <button class="btn btn-xs" data-yaw="-90" data-pitch="8">Слева</button>
+            <button class="btn btn-xs" data-yaw="32" data-pitch="24">3/4 сверху</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>🧵 Построить схему по модели</h3>
+          <button class="btn btn-primary full-w" id="btn3dToChart">🧵 Сделать схему петель по модели →</button>
+          <button class="btn btn-secondary full-w" id="btn3dToMotif">🌸 Передать в мотивы крючком →</button>
+          <button class="btn btn-accent full-w" id="btn3dExportPng">📸 Скачать фото со всех сторон (PNG)</button>
+        </section>
+      </aside>
+
+      <section class="stage-3d">
+        <div class="stage-3d-main">
+          <canvas id="canvas3dMain"></canvas>
+          <div class="stage-3d-badge">🖱️ Зажмите и тяните мышкой — вращение на 360° со всех сторон</div>
+        </div>
+        <div class="stage-3d-sides">
+          <div class="side-card" data-yaw="0" data-pitch="8">
+            <canvas id="canvas3dFront"></canvas>
+          </div>
+          <div class="side-card" data-yaw="90" data-pitch="8">
+            <canvas id="canvas3dRight"></canvas>
+          </div>
+          <div class="side-card" data-yaw="180" data-pitch="8">
+            <canvas id="canvas3dBack"></canvas>
+          </div>
+          <div class="side-card" data-yaw="-90" data-pitch="8">
+            <canvas id="canvas3dLeft"></canvas>
+          </div>
+        </div>
+      </section>
+    </main>
+
     <!-- Рабочее пространство: Мотивы и сумки (Крючок) -->
     <main class="workspace workspace-motif" id="motifWorkspace" hidden>
       <aside class="panel panel-left">
@@ -348,6 +433,34 @@
     </main>
   </div>
 
+  <!-- Модальное окно контурного выделения рисунка -->
+  <div class="modal-backdrop" id="contourModal" hidden>
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2>✏️ Выделите рисунок контурной линией</h2>
+        <button class="btn-icon" id="btnCloseContour">✕</button>
+      </div>
+      <div class="contour-toolbar">
+        <button class="btn btn-secondary active" id="btnContourFreehand">✏️ Свободная линия (лассо)</button>
+        <button class="btn btn-secondary" id="btnContourPoly">📍 По точкам (многоугольник)</button>
+        <button class="btn btn-xs" id="btnContourUndo">↶ Отменить шаг</button>
+        <button class="btn btn-xs" id="btnContourClear">🗑 Очистить</button>
+        <span class="crop-hint" id="contourModeHint">Зажмите левую кнопку мыши и обведите изделие или узор по контуру</span>
+      </div>
+      <div class="crop-body">
+        <canvas id="contourCanvas"></canvas>
+      </div>
+      <div class="modal-footer">
+        <span class="crop-hint" id="contourPointsInfo">Точек контура: 0</span>
+        <div class="toolbar-group">
+          <button class="btn btn-secondary" id="btnCancelContour">Отмена</button>
+          <button class="btn btn-accent" id="btnApplyContour3D">🧊 Смоделировать со всех сторон (3D)</button>
+          <button class="btn btn-primary" id="btnApplyContourChart">🧵 Сразу сделать схему</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Модальное окно обрезки исходного фото -->
   <div class="modal-backdrop" id="cropModal" hidden>
     <div class="modal modal-wide">
@@ -383,6 +496,8 @@
   <div id="printArea" class="print-only"></div>
 
   <script src="/engine.js"></script>
+  <script src="/analyzer.js"></script>
+  <script src="/preview3d.js"></script>
   <script src="/motif.js"></script>
   <script src="/app.js"></script>
 </body>
