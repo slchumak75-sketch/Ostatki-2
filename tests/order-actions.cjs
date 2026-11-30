@@ -190,9 +190,11 @@ const tick=()=>new Promise(r=>setTimeout(r,70));
  simulatedScrollTop=71;d.getElementById('fltSupplier').value='Другой';d.getElementById('fltSupplier').dispatchEvent(new w.Event('change',{bubbles:true}));
  assert.equal(state.filteredItems.length,1,'Supplier selection filters the list');assert.equal(simulatedScrollTop,23,'Supplier filtering preserves the within-row offset instead of jumping to the top');
  d.getElementById('fltSupplier').value='';d.getElementById('fltSupplier').dispatchEvent(new w.Event('change',{bubbles:true}));
- // A transient collapsed scrollHeight while the virtual rows are repainted
- // must not hide the thumb during a wheel/trackpad scroll.
- state.filteredItems=Array.from({length:500},(_,i)=>({...items[0],excelRow:1000+i}));simulatedScrollHeight=100;
+ // A collapsed scrollHeight during layout must not hide the thumb, for either
+ // a regular table or a virtualized one.
+ state.filteredItems=Array.from({length:50},(_,i)=>({...items[0],excelRow:500+i}));simulatedScrollHeight=100;
+ w.__actions.syncTableOrderScrollbar();assert.equal(track.hidden,false,'Scrollbar appears from the row-count estimate when measured content height is stale');
+ state.filteredItems=Array.from({length:500},(_,i)=>({...items[0],excelRow:1000+i}));
  w.__actions.syncTableOrderScrollbar();assert.equal(track.hidden,false,'Scrollbar remains visible through a transient virtual-window layout');assert.ok(Number.parseFloat(thumb.style.height)<100,'Virtual content extent keeps a useful thumb size during repaint');
  simulatedScrollHeight=1000;
  const jumpRows=Array.from({length:10},(_,i)=>({...items[0],excelRow:100+i,finalOrderQty:i===9?4:0}));state.filteredItems=jumpRows;state.rowMap=new Map(jumpRows.map(it=>[it.excelRow,it]));
