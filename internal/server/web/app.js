@@ -2227,14 +2227,27 @@
   function syncTableOrderScrollbar() {
     const container = el('tableScrollContainer'), track = el('tableOrderScrollbar'), thumb = el('tableOrderScrollbarThumb');
     if (!container || !track || !thumb) return;
-    const scrollRange = Math.max(0, container.scrollHeight - container.clientHeight);
-    const trackHeight = track.clientHeight || container.clientHeight;
-    if (scrollRange <= 1 || trackHeight <= 0 || container.clientHeight <= 0) {
+    const viewportHeight = container.clientHeight;
+    const measuredHeight = container.scrollHeight;
+    let contentHeight = measuredHeight;
+    let scrollRange = Math.max(0, measuredHeight - viewportHeight);
+    const hasVirtualRows = state.filteredItems.length > VIRTUAL_THRESHOLD;
+    // During a virtual-window replacement the browser can briefly report only
+    // the currently mounted rows. Keep the scrollbar alive and use the known
+    // virtual extent until the spacer rows have completed layout.
+    if (hasVirtualRows && scrollRange <= 1 && viewportHeight > 0) {
+      const headHeight = el('itemsTable')?.querySelector('thead')?.getBoundingClientRect().height || 0;
+      const footHeight = el('tableFoot')?.getBoundingClientRect().height || 0;
+      contentHeight = Math.max(measuredHeight, state.filteredItems.length * VIRTUAL_ROW_HEIGHT + headHeight + footHeight);
+      scrollRange = Math.max(0, contentHeight - viewportHeight);
+    }
+    const trackHeight = track.clientHeight || viewportHeight;
+    if ((scrollRange <= 1 && !hasVirtualRows) || trackHeight <= 0 || viewportHeight <= 0) {
       track.hidden = true;
       return;
     }
     track.hidden = false;
-    const thumbHeight = Math.min(trackHeight, Math.max(26, trackHeight * container.clientHeight / container.scrollHeight));
+    const thumbHeight = Math.min(trackHeight, Math.max(26, trackHeight * viewportHeight / Math.max(viewportHeight, contentHeight)));
     const thumbTravel = Math.max(0, trackHeight - thumbHeight);
     const thumbTop = scrollRange ? thumbTravel * container.scrollTop / scrollRange : 0;
     thumb.style.height = `${Math.round(thumbHeight)}px`;
@@ -2433,6 +2446,7 @@
       state.vStart = 0;
       state.vEnd = 0;
       tbody.innerHTML = `<tr><td colspan="${fullColspan}" style="text-align:center;padding:32px;color:var(--text-muted)">По заданным условиям фильтрации позиций не найдено</td></tr>`;
+      syncTableOrderScrollbar();
       return;
     }
 
@@ -4761,6 +4775,7 @@
     });
 
     el('fltSupplier').addEventListener('change', () => {
+      const anchor=captureTableAnchor();
       state.page = 1;
       if (state.report) {
         populateFilterDropdowns(state.report);
@@ -4768,6 +4783,7 @@
       recomputeFilteredList();
       if (state.report) renderKPIs(state.report);
       renderTable();
+      restoreTableAnchor(anchor);
     });
 
     // Кастомный выпадающий список «Все поставщики» с обнулением автозаполнения заказа по избранным поставщикам
@@ -6097,6 +6113,15 @@
     const scroll=el('tableScrollContainer').scrollTop,index=Math.min(state.filteredItems.length-1,Math.floor(scroll/VIRTUAL_ROW_HEIGHT));
     return {row:state.filteredItems[index]?.excelRow,index:Math.max(0,index),offset:scroll%VIRTUAL_ROW_HEIGHT};
   }
+  function restoreTableAnchor(anchor){
+    if(!anchor)return;
+    const container=el('tableScrollContainer');
+    const index=anchor.row==null?-1:state.filteredItems.findIndex(it=>it.excelRow===anchor.row);
+    const targetIndex=Math.min(Math.max(0,index<0?anchor.index:index),Math.max(0,state.filteredItems.length-1));
+    container.scrollTop=targetIndex*VIRTUAL_ROW_HEIGHT+anchor.offset;
+    if(state.filteredItems.length>VIRTUAL_THRESHOLD)renderTableBodyWindow(true);
+    syncTableOrderScrollbar();
+  }
   function refreshExcelTable(anchor=null, options={}) {
     const {refreshKpis=true, refreshFilterDropdowns=true, refreshOrderButtons=!refreshKpis} = options;
     state.hasUnsavedChanges = true;
@@ -6111,12 +6136,9 @@
       if (refreshFilterDropdowns) populateFilterDropdowns(state.report);
     }
     renderTable();
-    const index=anchor?state.filteredItems.findIndex(it=>it.excelRow===anchor.row):-1;
-    // Б78: «Актуально» вкл/выкл не уводит со страницы: якорная строка на
-    // месте — держим её; отфильтровалась — остаёмся на том же сдвиге
-    // страницы, а не прыгаем к концу укоротившегося списка.
-    el('tableScrollContainer').scrollTop=anchor?(Math.max(0,(index<0?anchor.index:index))*VIRTUAL_ROW_HEIGHT+anchor.offset):0;
-    if(anchor && state.filteredItems.length>VIRTUAL_THRESHOLD)renderTableBodyWindow(true);
+    // Сохраняем строку на экране, а если фильтр её удалил — тот же индекс
+    // и вертикальный сдвиг, ограниченные новой длиной списка.
+    restoreTableAnchor(anchor);
   }
   function excelMatches() {
     const q = el('efSearchInput').value.trim().toLocaleLowerCase('ru');
