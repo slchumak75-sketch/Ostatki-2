@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -20,7 +21,11 @@ const (
 
 var (
 	user32DLL         = syscall.NewLazyDLL("user32.dll")
-	procGetSysMetrics = user32DLL.NewProc("GetSystemMetrics")
+	procGetSysMetrics       = user32DLL.NewProc("GetSystemMetrics")
+	procEnumWindows         = user32DLL.NewProc("EnumWindows")
+	procIsWindowVisible     = user32DLL.NewProc("IsWindowVisible")
+	procShowWindow          = user32DLL.NewProc("ShowWindow")
+	procGetWindowProcessID  = user32DLL.NewProc("GetWindowThreadProcessId")
 
 	shell32DLL       = syscall.NewLazyDLL("shell32.dll")
 	procShellExecute = shell32DLL.NewProc("ShellExecuteW")
@@ -120,6 +125,11 @@ func OpenAppWindow(url string) error {
 			"--disable-features=TranslateUI",
 		)
 		if err := cmd.Start(); err == nil {
+			// Chromium/Edge иногда открывает app-окно в обычном размере,
+			// несмотря на --start-maximized (особенно при восстановлении
+			// сохранённой позиции). Повторно применяем Win32 maximize именно
+			// к окну процесса браузера после появления top-level HWND.
+			go maximizeBrowserWindow(cmd.Process.Pid)
 			return nil
 		}
 	}
@@ -145,6 +155,37 @@ func OpenAppWindow(url string) error {
 		return fmt.Errorf("ShellExecuteW error code %d: %w", ret, callErr)
 	}
 	return nil
+}
+
+// maximizeBrowserWindow ждёт основное окно Chromium и разворачивает его
+// системным состоянием SW_MAXIMIZE (кнопка окна становится «сдвоенный квадрат»,
+// в отличие от полноэкранного режима без рамки).
+func maximizeBrowserWindow(pid int) {
+	if pid <= 0 {
+		return
+	}
+	found := false
+	callback := syscall.NewCallback(func(hwnd uintptr) uintptr {
+		visible, _, _ := procIsWindowVisible.Call(hwnd)
+		if visible == 0 {
+			return 1
+		}
+		var windowPID uint32
+		procGetWindowProcessID.Call(hwnd, uintptr(unsafe.Pointer(&windowPID)))
+		if int(windowPID) != pid {
+			return 1
+		}
+		procShowWindow.Call(hwnd, uintptr(swShowMaximized))
+		found = true
+		return 0
+	})
+	for i := 0; i < 200; i++ {
+		procEnumWindows.Call(callback, 0)
+		if found {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func findChromiumAppBinaries() []string {

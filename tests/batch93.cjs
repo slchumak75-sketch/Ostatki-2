@@ -37,6 +37,7 @@ w.eval(fs.readFileSync('internal/server/web/app.js','utf8'));
 const tick=(ms=90)=>new Promise(r=>setTimeout(r,ms));
 const rowsText=(id)=>[...d.querySelectorAll(`#${id} tr`)].map(tr=>tr.textContent);
 const pairRow=(needle)=>[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes(needle)&&tr.lastElementChild.getAttribute('rowspan')==='2');
+const pairMatch=row=>row.children[row.children.length-2].textContent;const pairNote=row=>row.lastElementChild.textContent;
 (async()=>{try{
  await tick();
  d.getElementById('btnDuplicates').click();await tick();
@@ -47,26 +48,39 @@ const pairRow=(needle)=>[...d.querySelectorAll('#dupResults tbody tr')].find(tr=
  assert.ok(!txt.includes('Грунтовка глубокая'),'Б93: продавался 44 мес назад — вне 36-месячного анализа');
  assert.ok(txt.includes('Лак паркетный 1л'),'Б93: продавался 16 мес назад — в анализе участвует');
  assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б93: пять пар: 3 противоречия, процентная и ОК');
- assert.match(pairRow('555').lastElementChild.textContent,/Противоречие/,'Б93: штрихкод совпал, артикул разный — «Противоречие»');
- assert.match(pairRow('555').lastElementChild.textContent,/штрихкод совпал, артикул разный/,'Б93: причина подписана');
- assert.match(pairRow('666').lastElementChild.textContent,/Противоречие/,'Б93: артикул совпал, штрихкод разный — «Противоречие»');
- assert.match(pairRow('888').lastElementChild.textContent,/Противоречие/,'Б93: названия похожи меньше 70% — «Противоречие» вместо ОК');
- assert.match(pairRow('999').lastElementChild.textContent,/ОК/,'Б93: ключи и название совпали — «ОК»');
- assert.match(pairRow('Краска бел 1л')?.lastElementChild?.textContent||pairRow('Краска белая 1л').lastElementChild.textContent,/87%/,'Б93: нулевые ключи — пара по названию 87%');
- // Галочка «Только противоречия».
- const only=d.getElementById('dupOnlyContra');
- assert.ok(only,'Б93: галочка «Только противоречия» есть');
- only.checked=true;only.dispatchEvent(new w.Event('change',{bubbles:true}));await tick();
- assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 3/,'Б93: только противоречия — три пары');
- txt=rowsText('dupResults').join(' ');
- assert.ok(!txt.includes('Краска бел'),'Б93: процентная пара скрыта фильтром противоречий');
- only.checked=false;only.dispatchEvent(new w.Event('change',{bubbles:true}));await tick();
- assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б93: фильтр снят — снова пять пар');
+ assert.match(pairMatch(pairRow('555')),/Противоречие/,'Б93: штрихкод совпал, артикул разный — «Противоречие»');
+ assert.match(pairNote(pairRow('555')),/штрихкод совпал, артикул разный/,'Б93: причина подписана');
+ assert.match(pairMatch(pairRow('666')),/Противоречие/,'Б93: артикул совпал, штрихкод разный — «Противоречие»');
+ assert.match(pairMatch(pairRow('888')),/Противоречие/,'Б93: названия похожи меньше 70% — «Противоречие» вместо ОК');
+ assert.match(pairMatch(pairRow('999')),/ОК/,'Б93: ключи и название совпали — «ОК»');
+ assert.match(pairMatch(pairRow('Краска бел 1л')||pairRow('Краска белая 1л')),/87%/,'Б93: нулевые ключи — пара по названию 87%');
+ // Фильтры и раздельные колонки совпадения/примечания.
+ assert.ok(!d.getElementById('dupOnlyContra'),'Б94: лишняя отдельная галочка «Только противоречия» удалена');
+ assert.ok(!d.getElementById('dupWhSelect')&&!d.getElementById('staleWhSelect'),'Б94: отдельные выпадающие списки «Все склады» удалены');
+ assert.match(head,/Совпадение.*Примечание/,'Б94: основание совпадения в отдельной колонке');
+ assert.match(head,/Розничная цена.*Рейтинг/,'Б94: в таблице есть розничная цена и рейтинг');
+ assert.match(head,/Цена/,'Б94: в таблице есть закупочная цена');
+ assert.ok(d.querySelector('#dupResults [data-scan-filter="warehouse"]'),'Б94: фильтры по складу встроены в шапку таблицы');
+ assert.doesNotMatch(fs.readFileSync('internal/server/web/app.js','utf8'),/pairs\.slice\(0, ?1000\)|g\.length > 300/,'Б94: результаты дублей не ограничены 1000 парами или 300 кандидатами');
+ const nameFilter=d.querySelector('#dupResults [data-scan-filter="name"]');
+ nameFilter.value='американка';nameFilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
+ assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 1/,'Б94: фильтр шапки ограничивает пары');
+ nameFilter.value='';nameFilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
+ assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б94: очистка фильтра возвращает пары');
  // Процент противоречия меняется — таблица переписывается сразу: 70 -> 40.
  const cp=d.getElementById('dupContraPct');
  assert.ok(cp,'Б93: поле процента противоречия есть');
  cp.value='40';cp.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
- assert.match(pairRow('888').lastElementChild.textContent,/ОК/,'Б93: при проценте противоречия 40 сходства 61% хватает на «ОК»');
- assert.ok(!/Противоречие/.test(pairRow('888').lastElementChild.textContent),'Б93: противоречие ушло при смене процента');
- console.log('BATCH-93: contradiction + 36 months: OK');
+ assert.match(pairMatch(pairRow('888')),/ОК/,'Б93: при проценте противоречия 40 сходства 61% хватает на «ОК»');
+ assert.ok(!/Противоречие/.test(pairMatch(pairRow('888'))),'Б93: противоречие ушло при смене процента');
+ // В окне неактуальных тоже цены и рейтинг, фильтры работают в самой шапке.
+ d.getElementById('btnStaleProducts').click();await tick();
+ const staleHead=[...d.querySelectorAll('#staleResults thead th')].map(th=>th.textContent).join('|');
+ assert.match(staleHead,/Цена.*Розничная цена.*Рейтинг/,'Б94: таблица неактуальных содержит обе цены и рейтинг');
+ assert.ok(d.querySelector('#staleResults [data-scan-filter="warehouse"]'),'Б94: фильтры таблицы неактуальных расположены в шапке');
+ const staleName=d.querySelector('#staleResults [data-scan-filter="name"]');staleName.value='Грунтовка';staleName.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
+ assert.match(d.getElementById('staleCount').textContent,/Найдено: 1/,'Б94: фильтр неактуальных применяется живьём');
+ const staleRow=[...d.querySelectorAll('#staleResults tbody tr')].find(tr=>tr.style.display!=='none');
+ assert.match(staleRow.textContent,/Грунтовка глубокая/,'Б94: найденная строка соответствует фильтру');
+ console.log('BATCH-93/94: contradiction, complete 36-month results, header filters, prices and rating: OK');
 }catch(e){console.error(e);process.exitCode=1;}finally{w.close();}})();

@@ -2,8 +2,8 @@ const {JSDOM}=require('jsdom');
 const fs=require('node:fs'),assert=require('node:assert/strict');
 // Б86: при обновлении браузер показывал лишний системный вопрос «Уйти со
 // страницы?», а старое окно не закрывалось и висело заглушкой
-// «Программа обновляется…». После подтверждения обновления закрытие —
-// штатное (isClosingConfirmed), beforeunload молчит.
+// старой страницы-заглушки больше нет. После подтверждения обновления
+// закрытие — штатное (isClosingConfirmed), beforeunload молчит.
 const dom=new JSDOM(fs.readFileSync('internal/server/web/index.html','utf8'),{url:'http://app.test',runScripts:'outside-only',pretendToBeVisual:true});
 const w=dom.window,d=w.document,calls=[];
 w.scrollTo=()=>{};w.setInterval=()=>1;
@@ -18,7 +18,7 @@ w.fetch=async(path,options={})=>{
  return {ok:true,json:async()=>({report})};
 };
 w.eval(fs.readFileSync('internal/server/web/app.js','utf8'));
-w.close=()=>{}; // окно «не закрылось» — проверяем поведение заглушки
+w.close=()=>{}; // Окно close замокано, чтобы проверить отсутствие страницы-заглушки
 const tick=(ms=70)=>new Promise(r=>setTimeout(r,ms));
 (async()=>{try{
  await tick();
@@ -34,8 +34,8 @@ const tick=(ms=70)=>new Promise(r=>setTimeout(r,ms));
  const after=new w.Event('beforeunload',{cancelable:true});
  w.dispatchEvent(after);
  assert.equal(after.defaultPrevented,false,'Б86: при обновлении браузер не спрашивает «Уйти?»');
- // Текст заглушки подсказывает запасной путь, если окно новой версии не видно.
- await tick(1600);
- assert.match(d.body.textContent,/ярлыком «Остатки 2»/,'Б86: заглушка подсказывает запуск ярлыком');
- console.log('BATCH-86: no leave-prompt during update, helpful stub text: OK');
+ // Нет отдельной страницы ожидания после применения обновления.
+ await tick(1800);
+ assert.doesNotMatch(d.body.textContent,/Программа обновляется|ярлыком «Остатки 2»/,'Б94: страница ожидания/закрытия удалена');
+ console.log('BATCH-86/94: закрытие обновления без страницы-заглушки: OK');
 }catch(e){console.error(e);process.exitCode=1;}finally{w.close();}})();

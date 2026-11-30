@@ -48,7 +48,7 @@ const rowsText=(id)=>[...d.querySelectorAll(`#${id} tr`)].map(tr=>tr.textContent
  let txt=rowsText('dupResults').join(' ');
  assert.ok(txt.includes('Грунтовка глубокая 5л'),'Б91: точная пара по названию показана');
  const gruntRow=[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes('Грунтовка'));
- assert.match(gruntRow.lastElementChild.textContent,/ОК/,'Б93: ключей для сравнения нет, названия одинаковы — «ОК»');
+ assert.match(gruntRow.children[gruntRow.children.length-2].textContent,/ОК/,'Б93: ключей для сравнения нет, названия одинаковы — «ОК»');
  assert.match(gruntRow.lastElementChild.textContent,/наименование/,'Б93: основание — наименование');
  assert.ok(!txt.includes('Titebond'),'Б92: пара на 58% скрыта при пороге 85');
  assert.ok(!txt.includes('матовая'),'Б92: пара на 65% скрыта при пороге 85');
@@ -58,8 +58,8 @@ const rowsText=(id)=>[...d.querySelectorAll(`#${id} tr`)].map(tr=>tr.textContent
  txt=rowsText('dupResults').join(' ');
  const titeRow=[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes('Titebond'));
  assert.ok(titeRow,'Б92: пара с разными брендами показана при низком пороге');
- assert.match(titeRow.lastElementChild.textContent,/58%/,'Б92: процент посимвольный (Левенштейн), а не 99 за подпись');
- assert.ok(!/ОК/.test(titeRow.lastElementChild.textContent),'Б92: разным названиям и штрихкодам «ОК» не ставится');
+ assert.match(titeRow.children[titeRow.children.length-2].textContent,/58%/,'Б92: процент посимвольный (Левенштейн), а не 99 за подпись');
+ assert.ok(!/ОК/.test(titeRow.children[titeRow.children.length-2].textContent),'Б92: разным названиям и штрихкодам «ОК» не ставится');
  assert.ok(txt.includes('матовая'),'Б91: таблица переписалась сразу при смене порога');
  // Галочки «неактуальный» есть у каждой строки.
  assert.ok(d.querySelectorAll('#dupResults input[data-scan-mark]').length>=6,'Б91: галочки в таблице задвоенных');

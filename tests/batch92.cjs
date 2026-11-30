@@ -50,38 +50,38 @@ const pairRow=(needle)=>[...d.querySelectorAll('#dupResults tbody tr')].find(tr=
  await tick();
  // --- каскад совпадений ---
  d.getElementById('btnDuplicates').click();await tick();
- assert.match(pairRow('111').lastElementChild.textContent,/ОК/,'Б92: равный штрихкод — «ОК»');
+ assert.match(pairRow('111').children[pairRow('111').children.length-2].textContent,/ОК/,'Б92: равный штрихкод — «ОК»');
  assert.match(pairRow('111').lastElementChild.textContent,/штрихкод/,'Б92: основание — штрихкод');
- assert.match(pairRow('222').lastElementChild.textContent,/Противоречие/,'Б93: артикул совпал, штрихкод разный — «Противоречие»');
+ assert.match(pairRow('222').children[pairRow('222').children.length-2].textContent,/Противоречие/,'Б93: артикул совпал, штрихкод разный — «Противоречие»');
  assert.match(pairRow('222').lastElementChild.textContent,/артикул совпал, штрихкод разный/,'Б93: причина противоречия подписана');
- assert.match(pairRow('Лак паркетный 1л').lastElementChild.textContent,/ОК/,'Б92: сравнивать нечего — название даёт «ОК»');
+ assert.match(pairRow('Лак паркетный 1л').children[pairRow('Лак паркетный 1л').children.length-2].textContent,/ОК/,'Б92: сравнивать нечего — название даёт «ОК»');
  assert.match(pairRow('Лак паркетный 1л').lastElementChild.textContent,/наименование/,'Б92: основание — наименование');
- assert.match(pairRow('Шпатлевка финишная 1кг').lastElementChild.textContent,/ОК/,'Б92: равный артикул — «ОК»');
+ assert.match(pairRow('Шпатлевка финишная 1кг').children[pairRow('Шпатлевка финишная 1кг').children.length-2].textContent,/ОК/,'Б92: равный артикул — «ОК»');
  assert.match(pairRow('Шпатлевка финишная 1кг').lastElementChild.textContent,/артикул/,'Б92: основание — артикул');
  assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б92: всего пять пар');
- // --- выбор склада у дублей ---
- const dsel=d.getElementById('dupWhSelect');
- assert.ok(dsel,'Б92: выбор склада в окне дублей есть');
- dsel.value='Кореличи';dsel.dispatchEvent(new w.Event('change',{bubbles:true}));await tick();
- assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 1/,'Б92: по складу Кореличи одна пара');
- assert.ok(!rowsText('dupResults').join(' ').includes('Эмаль'),'Б92: чужие склады отфильтрованы');
- dsel.value='';dsel.dispatchEvent(new w.Event('change',{bubbles:true}));await tick();
- assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б92: «Все склады» возвращает все пары');
+ // --- фильтр в шапке таблицы дублей ---
+ const dfilter=d.querySelector('#dupResults [data-scan-filter="warehouse"]');
+ assert.ok(dfilter,'Б94: фильтр склада находится в заголовке, отдельного выбора склада нет');
+ dfilter.value='Кореличи';dfilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
+ assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 1/,'Б94: фильтр в заголовке оставляет одну пару');
+ assert.ok(![...d.querySelectorAll('#dupResults tbody tr')].filter(tr=>tr.style.display!=='none').map(tr=>tr.textContent).join(' ').includes('Эмаль'),'Б94: чужие склады отфильтрованы');
+ dfilter.value='';dfilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
+ assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б94: очистка фильтра возвращает все пары');
  d.getElementById('btnDupOk').click();await tick();
  // --- неактуальные: полнота списка, эталон, склад ---
  d.getElementById('btnStaleProducts').click();await tick(200);
- let txt=rowsText('staleResults').join(' ');
+ let txt=[...d.querySelectorAll('#staleResults tbody tr')].filter(tr=>tr.style.display!=='none').map(tr=>tr.textContent).join(' ');
  assert.ok(txt.includes('Товар молчит 7'),'Б92: товар с 7 месяцами молчания в списке (не отрезан)');
  assert.ok(txt.includes('Товар молчит 9')&&txt.includes('Товар молчит 10'),'Б92: 9 и 10 месяцев тоже в списке');
  assert.ok(!txt.includes('Товар молчит 8'),'Б92: выросший остаток по эталону скрыт');
  // (молчит-7 есть в списке, хотя его нет в эталоне: isNew больше не исключает)
  assert.match(d.getElementById('staleCount').textContent,/Найдено: 60[0-9]/,'Б92: список полный, без обрезки 500');
- const ssel=d.getElementById('staleWhSelect');
- assert.ok(ssel,'Б92: выбор склада в окне неактуальных есть');
- ssel.value='Кореличи';ssel.dispatchEvent(new w.Event('change',{bubbles:true}));await tick();
- txt=rowsText('staleResults').join(' ');
- assert.ok(txt.includes('Товар молчит 7'),'Б92: по складу Кореличи виден его товар');
- assert.ok(!txt.includes('Массовый товар'),'Б92: чужие склады отфильтрованы');
- assert.match(d.getElementById('staleCount').textContent,/Найдено: 1/,'Б92: на складе Кореличи один неактуальный');
- console.log('BATCH-92: cascade match + warehouse + full stale list: OK');
+ const sfilter=d.querySelector('#staleResults [data-scan-filter="warehouse"]');
+ assert.ok(sfilter,'Б94: фильтр склада в заголовке таблицы неактуальных');
+ sfilter.value='Кореличи';sfilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
+ txt=[...d.querySelectorAll('#staleResults tbody tr')].filter(tr=>tr.style.display!=='none').map(tr=>tr.textContent).join(' ');
+ assert.ok(txt.includes('Товар молчит 7'),'Б94: по фильтру склада Кореличи виден его товар');
+ assert.ok(!txt.includes('Массовый товар'),'Б94: чужие склады отфильтрованы');
+ assert.match(d.getElementById('staleCount').textContent,/Найдено: 1/,'Б94: на складе Кореличи один неактуальный');
+ console.log('BATCH-92/94: cascade match + header filters + full stale list: OK');
 }catch(e){console.error(e);process.exitCode=1;}finally{w.close();}})();
