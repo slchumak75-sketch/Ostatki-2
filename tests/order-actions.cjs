@@ -178,12 +178,25 @@ const tick=()=>new Promise(r=>setTimeout(r,70));
  // Double-clicking the custom scrollbar thumb jumps to the last filled row of the selected supplier.
  const scroll=d.getElementById('tableScrollContainer'),track=d.getElementById('tableOrderScrollbar'),thumb=d.getElementById('tableOrderScrollbarThumb');let simulatedScrollTop=100;
  assert.equal(thumb.getAttribute('role'),'scrollbar','The custom thumb is a real accessible DOM target for double-click');
- for(const [key,value] of Object.entries({clientHeight:100,scrollHeight:1000,clientTop:0}))Object.defineProperty(scroll,key,{configurable:true,value});
+ let simulatedScrollHeight=1000;
+ for(const [key,value] of Object.entries({clientHeight:100,clientTop:0}))Object.defineProperty(scroll,key,{configurable:true,value});
+ Object.defineProperty(scroll,'scrollHeight',{configurable:true,get:()=>simulatedScrollHeight});
  Object.defineProperty(scroll,'scrollTop',{configurable:true,get:()=>simulatedScrollTop,set:value=>{simulatedScrollTop=value;}});
  scroll.getBoundingClientRect=()=>({top:0,right:120});d.getElementById('fltSupplier').value='Поставщик';
  w.__actions.syncTableOrderScrollbar();assert.equal(track.hidden,false,'Custom scrollbar appears when the table can scroll');assert.ok(Number.parseFloat(thumb.style.height)>0,'Custom thumb tracks the scrollable extent');
+ // Changing the supplier keeps the current row/offset when possible and
+ // falls back to the closest equivalent position if that row was filtered out.
+ state.colFilters={};for(const set of Object.values(state.msFilters))set.clear();if(d.getElementById('inpSearch'))d.getElementById('inpSearch').value='';d.getElementById('fltSupplier').value='';refreshExcelTable();
+ simulatedScrollTop=71;d.getElementById('fltSupplier').value='Другой';d.getElementById('fltSupplier').dispatchEvent(new w.Event('change',{bubbles:true}));
+ assert.equal(state.filteredItems.length,1,'Supplier selection filters the list');assert.equal(simulatedScrollTop,23,'Supplier filtering preserves the within-row offset instead of jumping to the top');
+ d.getElementById('fltSupplier').value='';d.getElementById('fltSupplier').dispatchEvent(new w.Event('change',{bubbles:true}));
+ // A transient collapsed scrollHeight while the virtual rows are repainted
+ // must not hide the thumb during a wheel/trackpad scroll.
+ state.filteredItems=Array.from({length:500},(_,i)=>({...items[0],excelRow:1000+i}));simulatedScrollHeight=100;
+ w.__actions.syncTableOrderScrollbar();assert.equal(track.hidden,false,'Scrollbar remains visible through a transient virtual-window layout');assert.ok(Number.parseFloat(thumb.style.height)<100,'Virtual content extent keeps a useful thumb size during repaint');
+ simulatedScrollHeight=1000;
  const jumpRows=Array.from({length:10},(_,i)=>({...items[0],excelRow:100+i,finalOrderQty:i===9?4:0}));state.filteredItems=jumpRows;state.rowMap=new Map(jumpRows.map(it=>[it.excelRow,it]));
- const thumbDblClick=new w.MouseEvent('dblclick',{bubbles:true,cancelable:true});thumb.dispatchEvent(thumbDblClick);
+ d.getElementById('fltSupplier').value='Поставщик';const thumbDblClick=new w.MouseEvent('dblclick',{bubbles:true,cancelable:true});thumb.dispatchEvent(thumbDblClick);
  assert.ok(thumbDblClick.defaultPrevented,'Double-click on the visible thumb is intercepted');
  assert.equal(state.selectedExcelRow,109,'Jump selects the last filled row for the chosen supplier');assert.ok(simulatedScrollTop>100,'Scrollbar moves to the target row');
  await tick();
