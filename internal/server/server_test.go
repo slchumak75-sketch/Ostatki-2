@@ -656,7 +656,7 @@ func TestServerAPIEndpoints(t *testing.T) {
 	if strings.Contains(winSrc, "rundll32") || strings.Contains(winSrc, "1460,920") {
 		t.Fatalf("open_windows.go must not contain rundll32 or small fixed 1460x920 window size")
 	}
-	for _, mustWin := range []string{"--start-maximized", "ShellExecuteW"} {
+	for _, mustWin := range []string{"--start-maximized", "ShellExecuteW", "maximizeBrowserWindow", "EnumWindows", "procShowWindow"} {
 		if !strings.Contains(winSrc, mustWin) {
 			t.Fatalf("open_windows.go missing %q", mustWin)
 		}

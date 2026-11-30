@@ -3126,3 +3126,10 @@ input[type="number"]:focus-visible { outline: none; box-shadow: none; }
 .match-kind { color: var(--text-muted); font-size: 10px; }
 .match-pct { font-weight: 700; }
 .scan-empty { padding: 18px; color: var(--text-muted); text-align: center; }
+
+/* Б94: быстрые фильтры в заголовках двух скан-таблиц, как в Excel. */
+.scan-table .scan-filter-row th { position: sticky; top: 29px; padding: 3px 4px; z-index: 2; background: var(--surface-2, #f3efe8); }
+.scan-table .scan-filter-row th:first-child { left: 0; }
+.scan-filter-cell input { width: 100%; min-width: 54px; max-width: 150px; box-sizing: border-box; padding: 3px 5px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface, #fff); color: var(--text); font: inherit; font-size: 10px; }
+.scan-table .scan-filter-cell input:focus { outline: 2px solid var(--accent, #8a6b39); outline-offset: -1px; }
+.scan-note { min-width: 150px; max-width: 260px; white-space: normal; }
