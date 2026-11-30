@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Заказ — Вариант 7.39 • Управление закупками • Рейтинг • SBA</title>
+  <title>Заказ — Вариант 7.40 • Управление закупками • Рейтинг • SBA</title>
   <link rel="icon" type="image/png" href="app-icon.png?v=8" />
   <link rel="stylesheet" href="styles.css?v=4.26" />
 </head>
@@ -32,7 +32,7 @@
         <div class="brand-title-row">
           <h1>Заказ</h1>
           <span class="brand-date" id="brandCurrentDate" title="Текущая дата"></span>
-          <span class="brand-date" id="brandVersion" title="Индекс сборки">Вариант 7.39</span>
+          <span class="brand-date" id="brandVersion" title="Индекс сборки">Вариант 7.40</span>
           <span class="file-meta"><span id="fileMetaLine">Загрузка ведомости…</span><span id="safetyStatus" role="status" aria-live="polite"></span></span>
         </div>
       </div>
@@ -641,6 +641,20 @@
     </div>
   </div>
 
+  <!-- Фильтр скан-таблиц повторяет меню фильтра Excel из основной ведомости. -->
+  <div id="scanExcelFilterPopover" class="excel-filter-popover hidden" role="dialog" aria-label="Фильтр столбца таблицы анализа">
+    <div class="ef-titlebar"><span class="ef-title-text" id="scanEfTitleText">Фильтр столбца</span><button type="button" class="ef-close-x" id="scanEfCloseBtn" aria-label="Закрыть фильтр">✕</button></div>
+    <div class="ef-sort-section">
+      <button type="button" class="ef-menu-cmd" id="scanEfSortAsc"><span class="ef-cmd-icon">А↓Я</span><span>Сортировка по возрастанию</span></button>
+      <button type="button" class="ef-menu-cmd" id="scanEfSortDesc"><span class="ef-cmd-icon">Я↓А</span><span>Сортировка по убыванию</span></button>
+      <button type="button" class="ef-menu-cmd ef-clear-cmd" id="scanEfClear" disabled><span class="ef-cmd-icon">✕</span><span id="scanEfClearLabel">Удалить фильтр</span></button>
+    </div>
+    <div class="ef-search-section"><div class="ef-search-input-wrap"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="search" id="scanEfSearch" placeholder="Поиск" autocomplete="off" /></div></div>
+    <div class="ef-select-all-row"><label class="ms-dd-option-label"><input type="checkbox" class="supplier-dd-check" id="scanEfSelectAll" checked /><span class="ms-dd-option-text ef-select-all-text" id="scanEfSelectAllLabel">(Выделить все)</span></label></div>
+    <div class="ef-options-list" id="scanEfOptions"></div>
+    <div class="ef-footer"><span class="ef-count-info" id="scanEfCountInfo"></span><div class="ef-footer-btns"><button type="button" class="btn btn-beige btn-sm" id="scanEfOk">ОК</button><button type="button" class="btn btn-secondary btn-sm" id="scanEfCancel">Отмена</button></div></div>
+  </div>
+
   <!-- Модальное окно загрузки сохранённой ведомости -->
   <div id="savedDbModal" class="v4-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="savedDbModalTitle">
     <div class="v4-modal-card v4-modal-wide">
@@ -878,7 +892,7 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="charts.js?v=19"></script>
-  <script src="app.js?v=5.56"></script>
+  <script src="app.js?v=5.57"></script>
   <script src="toolbar-layout.js?v=1"></script>
 </body>
 </html>

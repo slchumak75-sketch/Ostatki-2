@@ -1131,6 +1131,7 @@ func GenerateScanTableXLSX(sheetName string, headers []string, rows [][]string, 
 	if len(headers) == 0 {
 		return nil, fmt.Errorf("нет столбцов для выгрузки")
 	}
+	isDuplicatePairSheet := strings.EqualFold(strings.TrimSpace(sheetName), "Задвоенный товар")
 	sheetName = sanitizeSheetName(sheetName)
 
 	var buf bytes.Buffer
@@ -1184,9 +1185,11 @@ func GenerateScanTableXLSX(sheetName string, headers []string, rows [][]string, 
     <font><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/></font>
     <font><b/><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/></font>
   </fonts>
-  <fills count="2">
+  <fills count="4">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF2F7FC"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFF8E8"/><bgColor indexed="64"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -1199,12 +1202,16 @@ func GenerateScanTableXLSX(sheetName string, headers []string, rows [][]string, 
     </border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="5">
+  <cellXfs count="9">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
     <xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="2" borderId="1" xfId="0" applyFill="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`); err != nil {
@@ -1245,6 +1252,16 @@ func GenerateScanTableXLSX(sheetName string, headers []string, rows [][]string, 
 
 	for idx, row := range rows {
 		rs := strconv.Itoa(idx + 2)
+		textStyle, numberStyle := 2, 3
+		if isDuplicatePairSheet {
+			// Экспорт пар идёт двумя соседними строками; каждая пара получает
+			// один общий мягкий цвет, следующая пара — второй цвет «зебры».
+			if (idx/2)%2 == 0 {
+				textStyle, numberStyle = 5, 7
+			} else {
+				textStyle, numberStyle = 6, 8
+			}
+		}
 		s1.WriteString(`<row r="` + rs + `" ht="20" customHeight="1">`)
 		for c := 0; c < colCount; c++ {
 			val := ""
@@ -1254,11 +1271,11 @@ func GenerateScanTableXLSX(sheetName string, headers []string, rows [][]string, 
 			ref := ColIndexToLetters(c+1) + rs
 			if numericCols[c] {
 				if f, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(val), ",", "."), 64); err == nil {
-					s1.WriteString(numCell(ref, 3, f))
+					s1.WriteString(numCell(ref, numberStyle, f))
 					continue
 				}
 			}
-			s1.WriteString(inlineStrCell(ref, 2, val))
+			s1.WriteString(inlineStrCell(ref, textStyle, val))
 		}
 		s1.WriteString(`</row>`)
 	}
