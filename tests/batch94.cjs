@@ -2,7 +2,7 @@ const fs=require('node:fs'),assert=require('node:assert/strict');
 const html=fs.readFileSync('internal/server/web/index.html','utf8');
 const js=fs.readFileSync('internal/server/web/app.js','utf8');
 const win=fs.readFileSync('internal/desktop/open_windows.go','utf8');
-assert.match(html,/Вариант 7\.40/,'Б94: номер релиза обновлён');
+assert.match(html,/Вариант 7\.41/,'Б94: номер релиза обновлён');
 assert.doesNotMatch(html,/id="(?:dupOnlyContra|dupWhSelect|staleWhSelect)"/,'Б94: лишние отдельные контролы удалены');
 assert.match(js,/data-scan-filter-col/,'Б96: в заголовках фильтры с меню как в Excel');
 assert.match(html,/id="scanExcelFilterPopover"/,'Б96: используется отдельное меню Excel-фильтра для скан-таблиц');
@@ -10,5 +10,5 @@ assert.match(js,/Розничная цена/,'Б94: таблицы содерж
 assert.match(js,/Примечание/,'Б94: причина совпадения вынесена отдельно');
 assert.doesNotMatch(js,/pairs\.slice\(0,\s*1000\)|g\.length\s*>\s*300/,'Б94: полный список пар не обрезается');
 assert.doesNotMatch(js,/Программа обновляется…|Окно новой версии откроется само через несколько секунд/,'Б94: нет страницы-заставки после обновления');
-for(const token of ['--start-maximized','maximizeAppWindow','GetWindowTextW','EnumWindows','procShowWindow','swShowMaximized','SetWinEventHook','eventSystemMoveSizeEnd']) assert.ok(win.includes(token),`Б94: Windows launch missing ${token}`);
+for(const token of ['--start-maximized','maximizeAppWindow','GetWindowTextW','EnumWindows','procShowWindow','swShowMaximized','SetWindowsHookExW','whMouseLL','wmNCHitTest','preventAppWindowDrag']) assert.ok(win.includes(token),`Б94: Windows launch missing ${token}`);
 console.log('BATCH-94/95: header filters, full results, prices/rating, no update splash, maximized launch: OK');

@@ -17,10 +17,15 @@ import (
 )
 
 const (
-	smCxScreen            = 0
-	smCyScreen            = 1
-	swShowMaximized       = 3
-	eventSystemMoveSizeEnd = 0x000B
+	smCxScreen       = 0
+	smCyScreen       = 1
+	swShowMaximized  = 3
+	whMouseLL        = 14
+	wmLButtonDown    = 0x0201
+	wmNCHitTest      = 0x0084
+	htCaption        = 2
+	gaRoot           = 2
+	smtoAbortIfHung  = 0x0002
 )
 
 var (
@@ -29,11 +34,13 @@ var (
 	procEnumWindows        = user32DLL.NewProc("EnumWindows")
 	procIsWindowVisible    = user32DLL.NewProc("IsWindowVisible")
 	procShowWindow         = user32DLL.NewProc("ShowWindow")
-	procGetWindowText      = user32DLL.NewProc("GetWindowTextW")
-	procSetWinEventHook    = user32DLL.NewProc("SetWinEventHook")
-	procGetMessage         = user32DLL.NewProc("GetMessageW")
-	procTranslateMessage   = user32DLL.NewProc("TranslateMessage")
-	procDispatchMessage    = user32DLL.NewProc("DispatchMessageW")
+	procGetWindowText       = user32DLL.NewProc("GetWindowTextW")
+	procSetWindowsHookEx    = user32DLL.NewProc("SetWindowsHookExW")
+	procCallNextHookEx      = user32DLL.NewProc("CallNextHookEx")
+	procWindowFromPoint     = user32DLL.NewProc("WindowFromPoint")
+	procGetAncestor         = user32DLL.NewProc("GetAncestor")
+	procSendMessageTimeout  = user32DLL.NewProc("SendMessageTimeoutW")
+	procGetMessage          = user32DLL.NewProc("GetMessageW")
 
 	shell32DLL       = syscall.NewLazyDLL("shell32.dll")
 	procShellExecute = shell32DLL.NewProc("ShellExecuteW")
@@ -42,8 +49,9 @@ var (
 	procGetConsoleWnd = kernel32DLL.NewProc("GetConsoleWindow")
 	procFreeConsole   = kernel32DLL.NewProc("FreeConsole")
 
-	appWindowMoveHook uintptr
-	appWindowPinOnce sync.Once
+	appWindowMouseHook     uintptr
+	appWindowMouseCallback uintptr
+	appWindowDragLockOnce  sync.Once
 )
 
 // HideConsole отключает процесс от консоли, из которой он был запущен:
@@ -137,10 +145,10 @@ func OpenAppWindow(url string) error {
 		)
 		if err := cmd.Start(); err == nil {
 			// Chromium может передать запуск существующему процессу, поэтому
-			// находим окно по заголовку и дополнительно фиксируем maximize после
-			// перетаскивания, чтобы оно не оставалось в плавающем состоянии.
+			// находим окно по заголовку. Низкоуровневый mouse hook не позволяет
+			// случайным drag-жестом перевести maximize-окно в плавающий режим.
 			go maximizeAppWindow("Заказ — Вариант")
-			go pinAppWindowAfterMove()
+			go preventAppWindowDrag()
 			return nil
 		}
 	}
@@ -166,7 +174,7 @@ func OpenAppWindow(url string) error {
 		return fmt.Errorf("ShellExecuteW error code %d: %w", ret, callErr)
 	}
 	go maximizeAppWindow("Заказ — Вариант")
-	go pinAppWindowAfterMove()
+	go preventAppWindowDrag()
 	return nil
 }
 
@@ -203,45 +211,84 @@ func maximizeAppWindow(titleFragment string) {
 	}
 }
 
-// pinAppWindowAfterMove reinstates maximized state when Windows reports that
-// the app window has finished moving/resizing (for example, drag from titlebar
-// restores a maximized window to a floating one). A locked OS thread pumps
-// WinEvent messages so the app stays anchored without polling or stealing focus.
-func pinAppWindowAfterMove() {
-	appWindowPinOnce.Do(func() {
+// preventAppWindowDrag blocks mouse-downs on the native title-bar caption for
+// the app only. Windows normally restores a maximized window to a floating
+// window when its title bar is dragged; filtering the caption press prevents
+// that movement while keeping the normal window frame and its system buttons.
+func preventAppWindowDrag() {
+	appWindowDragLockOnce.Do(func() {
 		go func() {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
-			callback := syscall.NewCallback(func(_ uintptr, event uint32, hwnd uintptr, _ int32, _ int32, _ uint32, _ uint32) uintptr {
-				if event != eventSystemMoveSizeEnd || hwnd == 0 {
-					return 0
+
+			callback := syscall.NewCallback(func(code int32, message uintptr, data uintptr) uintptr {
+				if code >= 0 && message == wmLButtonDown && data != 0 {
+					mouse := (*lowLevelMouseData)(unsafe.Pointer(data))
+					point := packScreenPoint(mouse.Point.X, mouse.Point.Y)
+					hwnd, _, _ := procWindowFromPoint.Call(point)
+					if hwnd != 0 {
+						root, _, _ := procGetAncestor.Call(hwnd, gaRoot)
+						if root != 0 {
+							buf := make([]uint16, 512)
+							length, _, _ := procGetWindowText.Call(root, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+							if length > 0 && strings.Contains(syscall.UTF16ToString(buf), "Заказ — Вариант") {
+								var hit uintptr
+								packedPoint := packHitTestPoint(mouse.Point.X, mouse.Point.Y)
+								procSendMessageTimeout.Call(
+									root, wmNCHitTest, 0, packedPoint,
+									smtoAbortIfHung, 50, uintptr(unsafe.Pointer(&hit)),
+								)
+								if hit == htCaption {
+									return 1 // consume caption press; titlebar buttons remain usable
+								}
+							}
+						}
+					}
 				}
-				buf := make([]uint16, 512)
-				length, _, _ := procGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-				if length > 0 && strings.Contains(syscall.UTF16ToString(buf), "Заказ — Вариант") {
-					procShowWindow.Call(hwnd, uintptr(swShowMaximized))
-				}
-				return 0
+				result, _, _ := procCallNextHookEx.Call(0, uintptr(code), message, data)
+				return result
 			})
-			const wineventOutOfContext = 0
-			hook, _, _ := procSetWinEventHook.Call(eventSystemMoveSizeEnd, eventSystemMoveSizeEnd, 0, callback, 0, 0, wineventOutOfContext)
+			appWindowMouseCallback = callback // keep the callback rooted for the hook lifetime
+			hook, _, _ := procSetWindowsHookEx.Call(whMouseLL, callback, 0, 0)
 			if hook == 0 {
 				return
 			}
-			appWindowMoveHook = hook
-			// MSG is 48 bytes on Windows x64; uintptr-aligned storage is ample
-			// on x86 too, and we only pass it through the Win32 message APIs.
+			appWindowMouseHook = hook
+
+			// A low-level mouse hook is dispatched on this thread and requires a
+			// message loop. No translation or dispatch is needed for hook events.
 			var message [8]uintptr
 			for {
 				result, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&message[0])), 0, 0, 0)
 				if int32(result) <= 0 {
 					return
 				}
-				procTranslateMessage.Call(uintptr(unsafe.Pointer(&message[0])))
-				procDispatchMessage.Call(uintptr(unsafe.Pointer(&message[0])))
 			}
 		}()
 	})
+}
+
+type winPoint struct {
+	X int32
+	Y int32
+}
+
+type lowLevelMouseData struct {
+	Point     winPoint
+	MouseData uint32
+	Flags     uint32
+	Time      uint32
+	ExtraInfo uintptr
+}
+
+// WindowFromPoint receives POINT by value (two 32-bit coordinates), whereas
+// WM_NCHITTEST packs signed 16-bit screen coordinates into LPARAM.
+func packScreenPoint(x, y int32) uintptr {
+	return uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
+}
+
+func packHitTestPoint(x, y int32) uintptr {
+	return uintptr(uint32(uint16(x)) | uint32(uint16(y))<<16)
 }
 
 func findChromiumAppBinaries() []string {

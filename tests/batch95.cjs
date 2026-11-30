@@ -7,7 +7,7 @@ const w=dom.window,d=w.document;w.scrollTo=()=>{};w.setInterval=()=>1;
 w.localStorage.setItem('ostatki.dupThreshold.v1','85');
 const monthlySales=Array(36).fill(1);
 const winSource=fs.readFileSync('internal/desktop/open_windows.go','utf8');
-for(const token of ['SetWinEventHook','eventSystemMoveSizeEnd','GetMessageW','Заказ — Вариант'])assert.ok(winSource.includes(token),`Б95: удержание окна после перетаскивания содержит ${token}`);
+for(const token of ['SetWindowsHookExW','whMouseLL','wmNCHitTest','GetMessageW','Заказ — Вариант'])assert.ok(winSource.includes(token),`Б95: блокировка перетаскивания окна содержит ${token}`);
 const items=Array.from({length:450},(_,i)=>({excelRow:i+1,sku:`SKU-${i}`,barcode:'123456789',name:`Товар контрольный ${i}`,warehouse:'Мир',closingStock:1,sumSalesLast12M:12,salesSegment:3,purchasePrice:2,retailPrice:4,monthlySales,autoOrderQty:0,finalOrderQty:0}));
 const report={fileName:'Большая.xlsx',items,periods:[],params:{},warehouses:[],groups:[],suppliers:[]};
 w.fetch=async path=>path==='api/properties'?{ok:true,json:async()=>({properties:{},etalonLoaded:false})}:{ok:true,json:async()=>({report})};
