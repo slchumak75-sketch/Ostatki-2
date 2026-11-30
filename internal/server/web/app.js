@@ -1041,7 +1041,7 @@
     if(nextTab === 'analytics') window.SalesCharts?.renderAnalytics?.();
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === nextTab));
     document.querySelectorAll('.tab-view').forEach((v) => v.classList.toggle('active', v.id === `view-${nextTab}`));
-    if (nextTab === 'table') requestAnimationFrame(() => snapTableViewportToRows());
+    if (nextTab === 'table') requestAnimationFrame(() => { snapTableViewportToRows(); syncTableOrderScrollbar(); });
     if(nextTab==='suppliers' && state.pendingSuppliersRender && state.report){state.pendingSuppliersRender=false;renderSuppliersView(state.report);}
   }
 
@@ -2224,33 +2224,101 @@
     return target;
   }
 
-  function isScrollbarThumbPoint(event, container) {
-    const rect = container.getBoundingClientRect();
-    const gutter = container.offsetWidth - container.clientWidth;
-    const maxScroll = container.scrollHeight - container.clientHeight;
-    if (gutter <= 0 || maxScroll <= 0 || event.clientX < rect.right - gutter) return false;
-    const trackHeight = container.clientHeight;
-    const thumbHeight = Math.max(18, trackHeight * trackHeight / container.scrollHeight);
+  function syncTableOrderScrollbar() {
+    const container = el('tableScrollContainer'), track = el('tableOrderScrollbar'), thumb = el('tableOrderScrollbarThumb');
+    if (!container || !track || !thumb) return;
+    const scrollRange = Math.max(0, container.scrollHeight - container.clientHeight);
+    const trackHeight = track.clientHeight || container.clientHeight;
+    if (scrollRange <= 1 || trackHeight <= 0 || container.clientHeight <= 0) {
+      track.hidden = true;
+      return;
+    }
+    track.hidden = false;
+    const thumbHeight = Math.min(trackHeight, Math.max(26, trackHeight * container.clientHeight / container.scrollHeight));
     const thumbTravel = Math.max(0, trackHeight - thumbHeight);
-    const thumbTop = maxScroll > 0 ? thumbTravel * container.scrollTop / maxScroll : 0;
-    const y = event.clientY - rect.top - container.clientTop;
-    return y >= thumbTop && y <= thumbTop + thumbHeight;
+    const thumbTop = scrollRange ? thumbTravel * container.scrollTop / scrollRange : 0;
+    thumb.style.height = `${Math.round(thumbHeight)}px`;
+    thumb.style.top = `${Math.round(thumbTop)}px`;
+    thumb.setAttribute('aria-valuemax', String(Math.round(scrollRange)));
+    thumb.setAttribute('aria-valuenow', String(Math.round(container.scrollTop)));
   }
 
-  function onTableScrollbarDoubleClick(event) {
-    const container = el('tableScrollContainer');
-    if (!isScrollbarThumbPoint(event, container)) return false;
-    event.preventDefault();
-    event.stopPropagation();
+  let tableScrollbarDrag = null;
+  let tableScrollbarLastPointerDownAt = 0;
+  let tableScrollbarLastJumpAt = 0;
+  function jumpFromTableScrollbarThumb(event) {
+    const now = performance.now();
+    if (tableScrollbarLastJumpAt && now - tableScrollbarLastJumpAt < 350) return;
+    tableScrollbarLastJumpAt = now;
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
     jumpToLastFilledOrderForSelectedSupplier();
-    return true;
+  }
+
+  function handleTableOrderScrollbarDoubleClick(event) { jumpFromTableScrollbarThumb(event); }
+
+  function initTableOrderScrollbar() {
+    const container = el('tableScrollContainer'), track = el('tableOrderScrollbar'), thumb = el('tableOrderScrollbarThumb');
+    if (!container || !track || !thumb) return;
+    track.addEventListener('pointerdown', event => {
+      if (event.target === thumb || thumb.contains(event.target) || event.button !== 0) return;
+      const trackRect = track.getBoundingClientRect();
+      const travel = Math.max(1, track.clientHeight - thumb.offsetHeight);
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      const position = Math.max(0, Math.min(travel, event.clientY - trackRect.top - thumb.offsetHeight / 2));
+      container.scrollTop = Math.round(position / travel * maxScroll);
+      syncTableOrderScrollbar();
+      event.preventDefault();
+    });
+    thumb.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || event.isPrimary === false) return;
+      const now = performance.now();
+      const isDouble = event.detail >= 2 || (tableScrollbarLastPointerDownAt > 0 && now - tableScrollbarLastPointerDownAt <= 500);
+      tableScrollbarLastPointerDownAt = isDouble ? 0 : now;
+      if (isDouble) {
+        jumpFromTableScrollbarThumb(event);
+        return;
+      }
+      const travel = Math.max(1, track.clientHeight - thumb.offsetHeight);
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      tableScrollbarDrag = { pointerId:event.pointerId, startY:event.clientY, startScroll:container.scrollTop, travel, maxScroll };
+      try { thumb.setPointerCapture(event.pointerId); } catch (_) {}
+      event.preventDefault();
+    });
+    thumb.addEventListener('pointermove', event => {
+      if (!tableScrollbarDrag || event.pointerId !== tableScrollbarDrag.pointerId) return;
+      const drag = tableScrollbarDrag;
+      container.scrollTop = Math.round(drag.startScroll + (event.clientY - drag.startY) * drag.maxScroll / drag.travel);
+      syncTableOrderScrollbar();
+      event.preventDefault();
+    });
+    const endDrag = event => {
+      if (tableScrollbarDrag && (event.pointerId == null || event.pointerId === tableScrollbarDrag.pointerId)) tableScrollbarDrag = null;
+    };
+    thumb.addEventListener('pointerup', endDrag);
+    thumb.addEventListener('pointercancel', endDrag);
+    thumb.addEventListener('lostpointercapture', endDrag);
+    thumb.addEventListener('dblclick', handleTableOrderScrollbarDoubleClick);
+    thumb.addEventListener('keydown', event => {
+      const step = event.key === 'ArrowDown' ? VIRTUAL_ROW_HEIGHT : event.key === 'ArrowUp' ? -VIRTUAL_ROW_HEIGHT : event.key === 'PageDown' ? container.clientHeight : event.key === 'PageUp' ? -container.clientHeight : 0;
+      if (event.key === 'Home') container.scrollTop = 0;
+      else if (event.key === 'End') container.scrollTop = container.scrollHeight;
+      else if (step) container.scrollTop += step;
+      else return;
+      event.preventDefault();
+      syncTableOrderScrollbar();
+    });
+    container.addEventListener('scroll', syncTableOrderScrollbar, {passive:true});
+    window.addEventListener('resize', syncTableOrderScrollbar, {passive:true});
+    requestAnimationFrame(syncTableOrderScrollbar);
   }
 
   function renderTableBodyWindow(force = true) {
     const tbody = el('tableBody');
     const slice = state.filteredItems;
     const total = slice.length;
-    if (!tbody || total === 0) return;
+    if (!tbody) return;
+    if (total === 0) { syncTableOrderScrollbar(); return; }
 
     const scrollContainer = el('tableScrollContainer');
     const scrollBeforeRender = scrollContainer.scrollTop;
@@ -2312,6 +2380,7 @@
       }
     }
     if (scrollContainer.scrollTop !== scrollBeforeRender) scrollContainer.scrollTop = scrollBeforeRender;
+    syncTableOrderScrollbar();
   }
 
   // Property acknowledgements must not rebuild tbody: native scroll anchoring and
@@ -3255,6 +3324,7 @@
   }
 
   function bindEvents() {
+    initTableOrderScrollbar();
     // Б80: клик по артикулу или штрихкоду копирует значение в буфер обмена.
     async function copyTextToClipboard(text, toastText) {
       let ok = true;
@@ -4452,7 +4522,6 @@
       }
       showOrderHint(cell);
     });
-    el('tableScrollContainer').addEventListener('dblclick', onTableScrollbarDoubleClick);
     el('tableScrollContainer').addEventListener('scroll', () => {
       // Прокрутка от клавиатурной навигации не гасит подсказку текущей строки.
       const ae = document.activeElement;

@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Заказ — Вариант 7.42 • Управление закупками • Рейтинг • SBA</title>
+  <title>Заказ — Вариант 7.43 • Управление закупками • Рейтинг • SBA</title>
   <link rel="icon" type="image/png" href="app-icon.png?v=8" />
-  <link rel="stylesheet" href="styles.css?v=4.26" />
+  <link rel="stylesheet" href="styles.css?v=4.27" />
 </head>
 <body>
   <div id="dropOverlay" class="drop-overlay hidden">
@@ -32,7 +32,7 @@
         <div class="brand-title-row">
           <h1>Заказ</h1>
           <span class="brand-date" id="brandCurrentDate" title="Текущая дата"></span>
-          <span class="brand-date" id="brandVersion" title="Индекс сборки">Вариант 7.42</span>
+          <span class="brand-date" id="brandVersion" title="Индекс сборки">Вариант 7.43</span>
           <span class="file-meta"><span id="fileMetaLine">Загрузка ведомости…</span><span id="safetyStatus" role="status" aria-live="polite"></span></span>
         </div>
       </div>
@@ -228,6 +228,7 @@
   <main class="workspace">
     <!-- ВКЛАДКА 1: ОСНОВНАЯ ТАБЛИЦА ВЕДОМОСТИ (заголовки столбцов в режиме Excel «Фильтр») -->
     <section class="tab-view active" id="view-table">
+      <div class="table-scroll-shell">
       <div class="table-container statement-surface" id="tableScrollContainer">
         <table class="data-table" id="itemsTable">
           <thead>
@@ -280,6 +281,10 @@
           <tbody id="tableBody"></tbody>
           <tfoot id="tableFoot"></tfoot>
         </table>
+      </div>
+      <div class="table-order-scrollbar" id="tableOrderScrollbar" hidden>
+        <div class="table-order-scrollbar-thumb" id="tableOrderScrollbarThumb" role="scrollbar" aria-controls="tableScrollContainer" aria-orientation="vertical" aria-label="Прокрутка ведомости; двойной щелчок — к последней заполненной строке выбранного поставщика" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" tabindex="0" title="Двойной щелчок — к последней заполненной строке заказа выбранного поставщика"></div>
+      </div>
       </div>
 
       <footer class="pagination-bar">
@@ -893,7 +898,7 @@
 
   <div id="toast" class="toast hidden"></div>
   <script src="charts.js?v=19"></script>
-  <script src="app.js?v=5.58"></script>
+  <script src="app.js?v=5.59"></script>
   <script src="toolbar-layout.js?v=1"></script>
 </body>
 </html>

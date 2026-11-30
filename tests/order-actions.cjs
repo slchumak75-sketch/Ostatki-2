@@ -7,7 +7,7 @@ const items=[make(8,'001','Мир',5),make(9,'002','Мир',0),make(10,'001','Д
 items[2].closingStock=4;items[4].closingStock=2;items[5].closingStock=99;items[5].name='Совершенно другая номенклатура';items.push(make(14,'005','Мир',0),make(15,'006','Другой',0));items[6].closingStock=0;items[7].closingStock=0;items.push(make(16,'007','Мир',0));items[8].closingStock=0;items[8].salesSegment=2;
 const report={fileName:'Тест.xlsx',items,params:{budgetCap:0},periods:[],warehouses:[],groups:[],suppliers:[]};
 w.fetch=async(path,options={})=>{calls.push({path,options});if(path==='api/properties')return {ok:true,json:async()=>({properties:{},etalonLoaded:true})};if(path==='api/override'){const req=JSON.parse(options.body);items.find(it=>it.excelRow===req.excelRow).finalOrderQty=req.value;}if(path==='api/orders/fill'){const req=JSON.parse(options.body);for(const it of items)if((it.warehouse===req.warehouse)&&(req.suppliers||[req.supplier]).includes(it.supplier)){it.finalOrderQty=(req.clear||req.cancel)?0:it.autoOrderQty;it.manualOverride=(req.clear||req.cancel)?null:it.finalOrderQty;}}return {ok:true,json:async()=>({report})};};
-w.eval(fs.readFileSync('internal/server/web/app.js','utf8').replace('  bootstrap();','  window.__actions={state,refreshExcelTable,collectUIState,applyEnvelope,jumpToLastFilledOrderForSelectedSupplier,onTableScrollbarDoubleClick}; bootstrap();'));
+w.eval(fs.readFileSync('internal/server/web/app.js','utf8').replace('  bootstrap();','  window.__actions={state,refreshExcelTable,collectUIState,applyEnvelope,jumpToLastFilledOrderForSelectedSupplier,syncTableOrderScrollbar}; bootstrap();'));
 const js66=fs.readFileSync('internal/server/web/app.js','utf8');
 const tick=()=>new Promise(r=>setTimeout(r,70));
 (async()=>{try{
@@ -175,15 +175,16 @@ const tick=()=>new Promise(r=>setTimeout(r,70));
  const rowClearRequest=JSON.parse(clearCalls().at(-1).options.body);
  assert.equal(rowClearRequest.supplier,'Поставщик');assert.equal(rowClearRequest.warehouse,'Мир');
  assert.equal(items[0].finalOrderQty,0);assert.equal(items[2].finalOrderQty,7,'Clear action must leave the same supplier on another warehouse unchanged');
- // Double-clicking the scrollbar thumb jumps to the last filled row of the selected supplier.
- const scroll=d.getElementById('tableScrollContainer');let simulatedScrollTop=100;
- for(const [key,value] of Object.entries({offsetWidth:120,clientWidth:104,clientHeight:100,scrollHeight:1000,clientTop:0}))Object.defineProperty(scroll,key,{configurable:true,value});
+ // Double-clicking the custom scrollbar thumb jumps to the last filled row of the selected supplier.
+ const scroll=d.getElementById('tableScrollContainer'),track=d.getElementById('tableOrderScrollbar'),thumb=d.getElementById('tableOrderScrollbarThumb');let simulatedScrollTop=100;
+ assert.equal(thumb.getAttribute('role'),'scrollbar','The custom thumb is a real accessible DOM target for double-click');
+ for(const [key,value] of Object.entries({clientHeight:100,scrollHeight:1000,clientTop:0}))Object.defineProperty(scroll,key,{configurable:true,value});
  Object.defineProperty(scroll,'scrollTop',{configurable:true,get:()=>simulatedScrollTop,set:value=>{simulatedScrollTop=value;}});
  scroll.getBoundingClientRect=()=>({top:0,right:120});d.getElementById('fltSupplier').value='Поставщик';
+ w.__actions.syncTableOrderScrollbar();assert.equal(track.hidden,false,'Custom scrollbar appears when the table can scroll');assert.ok(Number.parseFloat(thumb.style.height)>0,'Custom thumb tracks the scrollable extent');
  const jumpRows=Array.from({length:10},(_,i)=>({...items[0],excelRow:100+i,finalOrderQty:i===9?4:0}));state.filteredItems=jumpRows;state.rowMap=new Map(jumpRows.map(it=>[it.excelRow,it]));
- let prevented=false,stopped=false;
- const didJump=w.__actions.onTableScrollbarDoubleClick({clientX:115,clientY:20,preventDefault(){prevented=true;},stopPropagation(){stopped=true;}});
- assert.equal(didJump,true,'Double-click on the visible scrollbar thumb is handled');assert.ok(prevented&&stopped);
+ const thumbDblClick=new w.MouseEvent('dblclick',{bubbles:true,cancelable:true});thumb.dispatchEvent(thumbDblClick);
+ assert.ok(thumbDblClick.defaultPrevented,'Double-click on the visible thumb is intercepted');
  assert.equal(state.selectedExcelRow,109,'Jump selects the last filled row for the chosen supplier');assert.ok(simulatedScrollTop>100,'Scrollbar moves to the target row');
  await tick();
  console.log('Scoped order actions, scrollbar jump to the supplier’s last filled row, filters/sorting, manual edit styling and persistence passed');
