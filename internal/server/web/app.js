@@ -513,7 +513,17 @@
   function renderOrderActionButtons(){
     // Батч-55: кнопка «Сделать автозаказ» убрана из плашки; здесь только подсветка.
     let highlighted=false;
-    try{const scope=highlightScope();highlighted=(state.report.items||[]).filter(it=>highlightMatches(it,scope.suppliers,scope.warehouses)).some(it=>state.highlightedOrderRows.has(it.excelRow));}catch(_){}
+    if (state.highlightedOrderRows.size) {
+      try {
+        const scope=highlightScope();
+        for (const it of state.report.items || []) {
+          if (state.highlightedOrderRows.has(it.excelRow) && highlightMatches(it,scope.suppliers,scope.warehouses)) {
+            highlighted=true;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
     const button=el('btnHighlightOrder');if(button){button.setAttribute('aria-pressed',String(highlighted));button.classList.toggle('btn-active-toggle',highlighted);}
   }
 
@@ -1791,8 +1801,9 @@
     const sourceItems = rep.items || [];
 
     let checkedBudget = 0;
+    const activeWarehouses = activeWarehouseSet();
     for (const it of sourceItems) {
-      if (!warehouseIsActive(it.warehouse)) continue;
+      if (activeWarehouses !== null && !activeWarehouses.has(it.warehouse || '')) continue;
       checkedBudget += calcLineSum(it.finalOrderQty, it.purchasePrice);
     }
     checkedBudget = Math.round(checkedBudget * 100) / 100;
@@ -2628,6 +2639,9 @@
         <td class="right-col" style="white-space:nowrap">
           ${isReadyToSend ? (() => { const mailKey = `${(s.supplier || '').trim()}|${(s.warehouse || '').trim()}`; const sentMark = state.mailSentMarks[mailKey]; return `<button type="button" class="btn btn-secondary btn-sm${sentMark ? ' mail-sent' : ''}" data-mail-sup="${esc(s.supplier)}" data-mail-wh="${esc(s.warehouse || '')}" data-mail-ext="${isExtended ? '1' : ''}" title="${sentMark ? `Отправлено ${esc(sentMark.sentAt)} на ${esc(sentMark.to)}. Если заказ изменится, пометка снимется автоматически` : 'Отправить этот же заказ по электронной почте'}">Почта${sentMark ? ' ✓' : ''}</button>`; })() : ''}
         </td>
+        <td class="right-col" style="white-space:nowrap">
+          <button type="button" class="btn btn-ghost btn-sm" data-supplier-order-clear="1" data-clear-sup="${esc(s.supplier)}" data-clear-wh="${esc(s.warehouse || '')}" title="Очистить заказ только этого поставщика на этом складе">Очистить</button>
+        </td>
       </tr>`;
     }).join('');
 
@@ -2651,8 +2665,43 @@
         <td class="num-col">${fmtInt(sumSupOrderSKU)}</td>
         <td class="num-col" style="color:var(--primary)">${fmtInt(sumSupOrderUnits)}</td>
         <td class="num-col">${fmtMoney(Math.round(sumSupOrderCost * 100) / 100)} руб.</td>
-        <td colspan="5"></td>
+        <td colspan="6"></td>
       </tr>`;
+    }
+  }
+
+  async function clearSupplierOrderOnWarehouse(supplier, warehouse, button, epoch=state.clientEpoch) {
+    try {
+      if (epoch !== state.clientEpoch) return;
+      if (state.pendingOverrides.size || document.querySelector('input[data-qty-row][data-dirty="1"]')) {
+        if (!await flushQtyEdits()) throw new Error('Дождитесь сохранения введённого количества и повторите');
+      }
+      if (button) button.disabled = true;
+      await paramsInFlight.catch(() => {});
+      if (epoch !== state.clientEpoch) return;
+      const env = await apiPost('api/orders/fill', { supplier, warehouse, clear: true });
+      if (epoch !== state.clientEpoch) return;
+      for (const it of state.report?.items || []) {
+        if (normalizeSupName(it.supplier) !== supplier || (it.warehouse || '') !== warehouse) continue;
+        delete state.autoFilledQuantities[it.excelRow];
+        state.orderTransferRows.delete(it.excelRow);
+        state.highlightedOrderRows.delete(it.excelRow);
+      }
+      for (const key of state.filledOrderScopes) {
+        try {
+          const pair = JSON.parse(key);
+          if (pair[0] === supplier && pair[1] === warehouse) state.filledOrderScopes.delete(key);
+        } catch (_) {}
+      }
+      if (excelMenu) closeExcelFilter();
+      // applyEnvelope уже пересчитывает отчёт, фильтры, KPI и обе таблицы;
+      // второй refreshExcelTable здесь только повторял те же полные проходы.
+      applyEnvelope(env);
+      showToast('Заказ поставщика очищен');
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      if (button) button.disabled = false;
     }
   }
 
@@ -4392,7 +4441,6 @@
       state.page = 1;
       state.searchNameLimit = 300;
       recomputeFilteredList();
-      if (state.report) renderKPIs(state.report);
       renderTable();
       if (openMenu && state.report) {
         closeAllMultiSelectMenus('searchName');
@@ -4432,7 +4480,6 @@
       chk.closest('.supplier-dd-row')?.classList.toggle('active-filter', chk.checked);
       syncMultiSelectLabels();
       recomputeFilteredList();
-      if (state.report) renderKPIs(state.report);
       renderTable();
     });
     el('ddSearchNameMenu').addEventListener('click', (e) => {
@@ -4453,7 +4500,6 @@
       renderSearchNameDropdown();
       syncMultiSelectLabels();
       recomputeFilteredList();
-      if (state.report) renderKPIs(state.report);
       renderTable();
     });
     el('btnSearchUncheckAll').addEventListener('click', (e) => {
@@ -4463,18 +4509,23 @@
       renderSearchNameDropdown();
       syncMultiSelectLabels();
       recomputeFilteredList();
-      if (state.report) renderKPIs(state.report);
       renderTable();
     });
 
     // Обработчики всех выпадающих списков с галочками на горизонтальной плашке
     const applyAfterMultiSelectChange = (changedKey) => {
       state.page = 1;
-      if (state.report) {
+      if (state.report && changedKey === 'warehouse') {
+        // Смена склада влияет на состав поставщиков и каскадные счётчики.
+        // Остальные фильтры не меняют свои варианты; обновим их при открытии,
+        // чтобы не пересчитывать всю ведомость при каждом нажатии галочки.
         populateFilterDropdowns(state.report);
+        renderKPIs(state.report);
+      } else {
+        syncMultiSelectLabels();
+        renderMultiSelectMenu(changedKey);
       }
       recomputeFilteredList();
-      if (state.report) renderKPIs(state.report);
       renderTable();
     };
 
@@ -5297,10 +5348,20 @@
       const totalSum=items.reduce((sum,it)=>sum+calcLineSum(it.finalOrderQty,it.purchasePrice),0);
       el('orderPreviewTotal').textContent=`Позиций: ${items.length} • Заказ: ${fmtInt(totalQty)} шт. • Сумма: ${fmtMoney(totalSum)} руб.`;
     }
-    el('suppliersBody').addEventListener('click', (e) => {
+    el('suppliersBody').addEventListener('click', async (e) => {
       // Б70: столбец «Почта» — тот же заказ уходит письмом с подтверждением.
       const mailBtn = e.target.closest('[data-mail-sup]');
       if (mailBtn) { openMailSend(mailBtn.dataset.mailSup, mailBtn.dataset.mailWh || '', mailBtn.dataset.mailExt === '1'); return; }
+      const clearOrderBtn = e.target.closest('[data-supplier-order-clear]');
+      if (clearOrderBtn) {
+        const supplier = normalizeSupName(clearOrderBtn.dataset.clearSup);
+        const warehouse = clearOrderBtn.dataset.clearWh || '';
+        const summary = (state.report?.suppliers || []).find(row => normalizeSupName(row.supplier) === supplier && (row.warehouse || '') === warehouse);
+        const approved = await safetyDialog('Очистить заказ поставщика?',
+          `Поставщик: ${supplier}\nСклад: ${warehouse || '(не указан)'}\nСумма заказа: ${fmtMoney(summary?.totalOrderCost || 0)} руб.\n\nБудут очищены количества только этого поставщика на этом складе. Другие склады, поставщики, галочки и эталон не изменятся.`);
+        if (approved) await clearSupplierOrderOnWarehouse(supplier, warehouse, clearOrderBtn);
+        return;
+      }
       const btn = e.target.closest('[data-filter-sup]');
       if (!btn) return;
       const supplier=btn.dataset.filterSup,warehouse=btn.dataset.filterWh||'';
@@ -5844,12 +5905,25 @@
     if (label === 'Рейтинг снизился') return Boolean(row.ratingDropped);
     return false;
   }
+  const excelFilterMembershipCache = new Map();
+  function excelFilterSet(key, values) {
+    const cached = excelFilterMembershipCache.get(key);
+    if (cached?.source === values) return cached.set;
+    const set = new Set(values);
+    excelFilterMembershipCache.set(key, { source: values, set });
+    return set;
+  }
   function matchesExcelFilters(it, except = '') {
-    return Object.entries(state.colFilters).every(([key, values]) => {
-      if (key === except) return true;
-      if (key === 'name' && state.comparison) return values.some(value => comparisonHasProperty(it, value));
-      return values.includes(excelValue(it, key));
-    });
+    for (const key of Object.keys(state.colFilters)) {
+      if (key === except) continue;
+      const values = state.colFilters[key];
+      if (key === 'name' && state.comparison) {
+        if (!values.some(value => comparisonHasProperty(it, value))) return false;
+      } else if (!excelFilterSet(key, values).has(excelValue(it, key))) {
+        return false;
+      }
+    }
+    return true;
   }
   function syncExcelHeaders() {
     document.querySelectorAll('[data-filter-col]').forEach(btn => {
@@ -5875,11 +5949,19 @@
     const scroll=el('tableScrollContainer').scrollTop,index=Math.min(state.filteredItems.length-1,Math.floor(scroll/VIRTUAL_ROW_HEIGHT));
     return {row:state.filteredItems[index]?.excelRow,index:Math.max(0,index),offset:scroll%VIRTUAL_ROW_HEIGHT};
   }
-  function refreshExcelTable(anchor=null) {
+  function refreshExcelTable(anchor=null, options={}) {
+    const {refreshKpis=true, refreshFilterDropdowns=true, refreshOrderButtons=!refreshKpis} = options;
     state.hasUnsavedChanges = true;
     if (orderHintRow !== null) hideOrderHint();
     recomputeFilteredList();
-    if (state.report) { renderKPIs(state.report); populateFilterDropdowns(state.report); }
+    if (state.report) {
+      if (refreshKpis) renderKPIs(state.report);
+      else if (refreshOrderButtons) {
+        renderCurrentSupplier();
+        renderOrderActionButtons();
+      }
+      if (refreshFilterDropdowns) populateFilterDropdowns(state.report);
+    }
     renderTable();
     const index=anchor?state.filteredItems.findIndex(it=>it.excelRow===anchor.row):-1;
     // Б78: «Актуально» вкл/выкл не уводит со страницы: якорная строка на
@@ -6027,25 +6109,13 @@
       if(clear){
         const supplier=clear.dataset.supplierClear,epoch=state.clientEpoch;
         try{
-          const warehouses=[...new Set((state.report?.items||[]).filter(it=>normalizeSupName(it.supplier)===supplier).map(it=>it.warehouse||''))].sort();
-          // Батч-59: выбор склада — кнопками «Склад <имя> + сумма заказа» и «Отменить».
-          const whSum=wh=>{let sum=0;for(const it of state.report?.items||[])if(normalizeSupName(it.supplier)===supplier&&(it.warehouse||'')===wh)sum+=calcLineSum(it.finalOrderQty,it.purchasePrice);return Math.round(sum*100)/100;};
+          const supplierRows=(state.report?.suppliers||[]).filter(row=>normalizeSupName(row.supplier)===supplier).sort((a,b)=>ruCollator.compare(a.warehouse||'',b.warehouse||''));
           const whLabel=wh=>wh?(wh.startsWith('Склад')?wh:`Склад ${wh}`):'(Склад не указан)';
-          const choice=await safetyDialog('Очистить заказ поставщика?',`Поставщик: ${supplier}\nНажмите кнопку склада. Будет очищен заказ только на выбранном складе, включая ручные количества и «пер». Другие склады, поставщики, галочки и эталон не изменятся.`,'',null,{choices:warehouses.map((wh,index)=>({label:`${whLabel(wh)} + ${fmtMoney(whSum(wh))} руб.`,value:index}))});
+          const choice=await safetyDialog('Очистить заказ поставщика?',`Поставщик: ${supplier}\nНажмите кнопку склада. Будет очищен заказ только на выбранном складе, включая ручные количества и «пер». Другие склады, поставщики, галочки и эталон не изменятся.`,'',null,{choices:supplierRows.map((row,index)=>({label:`${whLabel(row.warehouse||'')} + ${fmtMoney(row.totalOrderCost||0)} руб.`,value:index}))});
           if(typeof choice!=='number')return;
-          const warehouse=warehouses[choice];
+          const warehouse=supplierRows[choice]?.warehouse||'';
           if(epoch!==state.clientEpoch)return;
-          if(state.pendingOverrides.size || document.querySelector('input[data-qty-row][data-dirty="1"]')){
-            if(!await flushQtyEdits())throw new Error('Дождитесь сохранения введённого количества и повторите');
-          }
-          clear.disabled=true;
-          await paramsInFlight.catch(()=>{});
-          if(epoch!==state.clientEpoch)return;
-          const env=await apiPost('api/orders/fill',{supplier,warehouse,clear:true});
-          if(epoch!==state.clientEpoch)return;
-          for(const it of state.report.items)if(normalizeSupName(it.supplier)===supplier && (it.warehouse||'')===warehouse){delete state.autoFilledQuantities[it.excelRow];state.orderTransferRows.delete(it.excelRow);state.highlightedOrderRows.delete(it.excelRow);}
-          for(const key of state.filledOrderScopes){try{const pair=JSON.parse(key);if(pair[0]===supplier && pair[1]===warehouse)state.filledOrderScopes.delete(key);}catch(_){}}
-          applyEnvelope(env);refreshExcelTable();renderExcelOptions();showToast('Заказ поставщика очищен');
+          await clearSupplierOrderOnWarehouse(supplier,warehouse,clear,epoch);
         }catch(err){showToast(err.message);}finally{clear.disabled=false;}
         return;
       }
@@ -6053,7 +6123,7 @@
       if(e.target.hasAttribute('data-supplier-current')) {
         state.colFilters.supplier = [e.target.dataset.supplierCurrent];
         el('fltSupplier').value = '';
-        closeExcelFilter(); refreshExcelTable(); return;
+        closeExcelFilter(); refreshExcelTable(null,{refreshKpis:false,refreshFilterDropdowns:false,refreshOrderButtons:true}); return;
       }
       if(e.target.id === 'efMore') {excelMenu.limit += 500;renderExcelOptions();}
       if(e.target.hasAttribute('data-excel-only')) {excelMenu.draft = new Set([e.target.dataset.excelOnly]);el('efBtnOk').click();}
@@ -6066,11 +6136,25 @@
       const values = q ? excelMatches().filter(o => draft.has(o.value)).map(o => o.value) : [...draft];
       if(key!=='supplier' && !q && options.every(o => draft.has(o.value)) && draft.size === options.length) delete state.colFilters[key];
       else state.colFilters[key] = values;
-      closeExcelFilter();refreshExcelTable();
+      const filterAffectsWarehouse = key === 'warehouse';
+      const filterAffectsSupplier = key === 'supplier';
+      closeExcelFilter();
+      refreshExcelTable(null,{
+        refreshKpis:filterAffectsWarehouse,
+        refreshFilterDropdowns:filterAffectsWarehouse,
+        refreshOrderButtons:filterAffectsSupplier,
+      });
     });
-    el('efClearCol').addEventListener('click', () => {if(excelMenu.key === 'supplier') el('fltSupplier').value = ''; delete state.colFilters[excelMenu.key];closeExcelFilter();refreshExcelTable();});
+    el('efClearCol').addEventListener('click', () => {
+      const key=excelMenu.key;
+      if(key === 'supplier') el('fltSupplier').value = '';
+      delete state.colFilters[key];
+      closeExcelFilter();
+      const filterAffectsWarehouse=key==='warehouse';
+      refreshExcelTable(null,{refreshKpis:filterAffectsWarehouse,refreshFilterDropdowns:filterAffectsWarehouse,refreshOrderButtons:key==='supplier'});
+    });
     for(const [id,dir] of [['efSortAsc','asc'],['efSortDesc','desc']]) el(id).addEventListener('click', () => {
-      state.sortKey = excelMenu.anchor.closest('th').dataset.sort;state.sortDir=dir;closeExcelFilter();refreshExcelTable();
+      state.sortKey = excelMenu.anchor.closest('th').dataset.sort;state.sortDir=dir;closeExcelFilter();refreshExcelTable(null,{refreshKpis:false,refreshFilterDropdowns:false,refreshOrderButtons:false});
     });
     el('btnClearAllExcelFilters').addEventListener('click', () => {
       clearAllMultiSelectFilters();if (el('inpSearch')) el('inpSearch').value='';el('fltSupplier').value='';syncPropertyFilters();refreshExcelTable();

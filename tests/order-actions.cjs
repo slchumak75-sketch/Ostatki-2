@@ -12,6 +12,9 @@ const js66=fs.readFileSync('internal/server/web/app.js','utf8');
 const tick=()=>new Promise(r=>setTimeout(r,70));
 (async()=>{try{
  await tick();const {state,refreshExcelTable,collectUIState,applyEnvelope}=w.__actions;
+ const supplierHeaders=[...d.querySelectorAll('#suppliersTable thead th')].map(th=>th.textContent.trim());
+ assert.equal(supplierHeaders.indexOf('Очистить заказ'),supplierHeaders.indexOf('Почта')+1,'The clear-order column follows Mail');
+ assert.ok(d.querySelector('#suppliersBody [data-supplier-order-clear]'),'Each supplier/warehouse row has a clear-order action');
  const highlight=d.getElementById('btnHighlightOrder');assert.equal(d.getElementById('btnFillOrder'),null,'Б55: кнопки «Сделать автозаказ» в плашке нет');
  // Квадратик «×» по умолчанию зелёный (подсказки выключены); включаем для сценариев ниже.
  assert.equal(state.stockHintsDisabled,true,'Stock hints must start disabled (green square)');
@@ -161,5 +164,16 @@ const tick=()=>new Promise(r=>setTimeout(r,70));
  assert.ok(d.getElementById('staleMarker'),'Hidden suppliers tab must not rebuild while typing');
  d.querySelector('[data-tab="suppliers"]').click();
  assert.ok(!d.getElementById('staleMarker'),'Opening the suppliers tab must apply the deferred render');
+ // The new row action confirms and clears only its supplier/warehouse pair.
+ items[0].finalOrderQty=6;applyEnvelope({report});
+ const rowClear=d.querySelector('#suppliersBody [data-supplier-order-clear][data-clear-sup="Поставщик"][data-clear-wh="Мир"]');
+ assert.ok(rowClear,'Clear action includes the row’s supplier and warehouse');
+ const requestsBeforeRowClear=clearCalls().length;
+ rowClear.click();assert.ok(!d.getElementById('safetyDialog').classList.contains('hidden'));
+ d.getElementById('safetyDialogYes').click();await tick();await tick();
+ assert.equal(clearCalls().length,requestsBeforeRowClear+1,'Row clear sends one clear request after confirmation');
+ const rowClearRequest=JSON.parse(clearCalls().at(-1).options.body);
+ assert.equal(rowClearRequest.supplier,'Поставщик');assert.equal(rowClearRequest.warehouse,'Мир');
+ assert.equal(items[0].finalOrderQty,0);assert.equal(items[2].finalOrderQty,7,'Clear action must leave the same supplier on another warehouse unchanged');
  console.log('Scoped order actions, blank recommendation highlighting, filters/sorting, manual edit styling, persistence and other-warehouse stock tooltip passed');
 }finally{w.close();}})().catch(e=>{console.error(e);process.exitCode=1;});
