@@ -46,6 +46,7 @@ const tick=(ms=90)=>new Promise(r=>setTimeout(r,ms));
 const rowsText=(id)=>[...d.querySelectorAll(`#${id} tr`)].map(tr=>tr.textContent);
 // Первая строка пары: только у неё последняя ячейка — совпадение (rowspan=2).
 const pairRow=(needle)=>[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes(needle)&&tr.lastElementChild.getAttribute('rowspan')==='2');
+const applyScanFilter=async(type,key,query)=>{d.querySelector(`[data-scan-filter-col="${type}:${key}"]`).click();await tick();const all=d.getElementById('scanEfSelectAll');if(all.checked){all.checked=false;all.dispatchEvent(new w.Event('change',{bubbles:true}));}const search=d.getElementById('scanEfSearch');search.value=query;search.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();const select=d.getElementById('scanEfSelectAll');select.checked=true;select.dispatchEvent(new w.Event('change',{bubbles:true}));d.getElementById('scanEfOk').click();await tick();};
 (async()=>{try{
  await tick();
  // --- каскад совпадений ---
@@ -59,14 +60,14 @@ const pairRow=(needle)=>[...d.querySelectorAll('#dupResults tbody tr')].find(tr=
  assert.match(pairRow('Шпатлевка финишная 1кг').children[pairRow('Шпатлевка финишная 1кг').children.length-2].textContent,/ОК/,'Б92: равный артикул — «ОК»');
  assert.match(pairRow('Шпатлевка финишная 1кг').lastElementChild.textContent,/артикул/,'Б92: основание — артикул');
  assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б92: всего пять пар');
- // --- фильтр в шапке таблицы дублей ---
- const dfilter=d.querySelector('#dupResults [data-scan-filter="warehouse"]');
- assert.ok(dfilter,'Б94: фильтр склада находится в заголовке, отдельного выбора склада нет');
- dfilter.value='Кореличи';dfilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
- assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 1/,'Б94: фильтр в заголовке оставляет одну пару');
- assert.ok(![...d.querySelectorAll('#dupResults tbody tr')].filter(tr=>tr.style.display!=='none').map(tr=>tr.textContent).join(' ').includes('Эмаль'),'Б94: чужие склады отфильтрованы');
- dfilter.value='';dfilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
- assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б94: очистка фильтра возвращает все пары');
+ // --- Excel-меню фильтра столбца, как в «Ведомости» ---
+ assert.ok(d.querySelector('#dupResults [data-scan-filter-col="dup:warehouse"]'),'Б96: в заголовке кнопка Excel-фильтра');
+ assert.ok(!d.querySelector('#dupResults .scan-filter-row'),'Б96: странная строка текстовых полей убрана');
+ await applyScanFilter('dup','warehouse','Кореличи');
+ assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 1/,'Б96: фильтр заголовка оставляет одну пару');
+ assert.ok(![...d.querySelectorAll('#dupResults tbody tr')].filter(tr=>tr.style.display!=='none').map(tr=>tr.textContent).join(' ').includes('Эмаль'),'Б96: чужие склады отфильтрованы');
+ d.querySelector('#dupResults [data-scan-filter-col="dup:warehouse"]').click();await tick();d.getElementById('scanEfClear').click();await tick();
+ assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б96: очистка фильтра возвращает все пары');
  d.getElementById('btnDupOk').click();await tick();
  // --- неактуальные: полнота списка, эталон, склад ---
  d.getElementById('btnStaleProducts').click();await tick(200);
@@ -76,12 +77,11 @@ const pairRow=(needle)=>[...d.querySelectorAll('#dupResults tbody tr')].find(tr=
  assert.ok(!txt.includes('Товар молчит 8'),'Б92: выросший остаток по эталону скрыт');
  // (молчит-7 есть в списке, хотя его нет в эталоне: isNew больше не исключает)
  assert.match(d.getElementById('staleCount').textContent,/Найдено: 60[0-9]/,'Б92: список полный, без обрезки 500');
- const sfilter=d.querySelector('#staleResults [data-scan-filter="warehouse"]');
- assert.ok(sfilter,'Б94: фильтр склада в заголовке таблицы неактуальных');
- sfilter.value='Кореличи';sfilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
+ assert.ok(d.querySelector('#staleResults [data-scan-filter-col="stale:warehouse"]'),'Б96: Excel-фильтр есть в шапке неактуальных');
+ await applyScanFilter('stale','warehouse','Кореличи');
  txt=[...d.querySelectorAll('#staleResults tbody tr')].filter(tr=>tr.style.display!=='none').map(tr=>tr.textContent).join(' ');
- assert.ok(txt.includes('Товар молчит 7'),'Б94: по фильтру склада Кореличи виден его товар');
- assert.ok(!txt.includes('Массовый товар'),'Б94: чужие склады отфильтрованы');
- assert.match(d.getElementById('staleCount').textContent,/Найдено: 1/,'Б94: на складе Кореличи один неактуальный');
- console.log('BATCH-92/94: cascade match + header filters + full stale list: OK');
+ assert.ok(txt.includes('Товар молчит 7'),'Б96: по фильтру склада Кореличи виден его товар');
+ assert.ok(!txt.includes('Массовый товар'),'Б96: чужие склады отфильтрованы');
+ assert.match(d.getElementById('staleCount').textContent,/Найдено: 1/,'Б96: на складе Кореличи один неактуальный');
+ console.log('BATCH-92/96: cascade match + Excel header filters + full stale list: OK');
 }catch(e){console.error(e);process.exitCode=1;}finally{w.close();}})();

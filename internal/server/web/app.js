@@ -3404,6 +3404,9 @@
     let dupContraPct = Math.min(100, Math.max(0, scanStore.get('ostatki.dupContraPct.v1', 70)));
     const dupTableFilters = Object.create(null);
     const staleTableFilters = Object.create(null);
+    const dupTableSort = {key:'',dir:'asc'};
+    const staleTableSort = {key:'',dir:'asc'};
+    let scanExcelMenu = null;
     let staleMonthsSetting = Math.min(36, Math.max(1, scanStore.get('ostatki.staleMonths.v1', 6)));
     let staleCmpMap = null;
     let lastDupShown = [];
@@ -3604,87 +3607,139 @@
       }
       const typeRank = type => type === 'exact' ? 0 : type === 'contradiction' ? 1 : 2;
       const compare = (a,b) => (typeRank(a.type)-typeRank(b.type)) || ((b.nameSim||0)-(a.nameSim||0)) || String(a.a.warehouse).localeCompare(String(b.a.warehouse),'ru') || String(a.a.name).localeCompare(String(b.a.name),'ru');
-      let src=pairs, dst=new Array(pairs.length), comparisons=0;
-      for(let width=1;width<pairs.length;width*=2){
-        for(let left=0;left<pairs.length;left+=width*2){
-          const mid=Math.min(left+width,pairs.length), right=Math.min(left+width*2,pairs.length);
+      return await cooperativeScanSort(pairs,compare,isCurrent,(done,total)=>onProgress('Сортировка найденных пар',done,total));
+    }
+
+    async function cooperativeScanSort(items, compare, isCurrent = () => true, onProgress = () => {}) {
+      let src=items, dst=new Array(items.length), compared=0;
+      for(let width=1;width<items.length;width*=2){
+        for(let left=0;left<items.length;left+=width*2){
+          const mid=Math.min(left+width,items.length),right=Math.min(left+width*2,items.length);
           let i=left,j=mid,k=left;
-          while(i<mid&&j<right){dst[k++]=compare(src[i],src[j])<=0?src[i++]:src[j++];if(++comparisons%12000===0){onProgress('Сортировка найденных пар',comparisons);await yieldToUI();if(!isCurrent())return null;}}
+          while(i<mid&&j<right){dst[k++]=compare(src[i],src[j])<=0?src[i++]:src[j++];if(++compared%12000===0){onProgress(compared,items.length);await yieldToUI();if(!isCurrent())return null;}}
           while(i<mid)dst[k++]=src[i++];while(j<right)dst[k++]=src[j++];
         }
-        [src,dst]=[dst,src];
-        onProgress('Сортировка найденных пар',Math.min(width*2,pairs.length),pairs.length);
-        await yieldToUI();if(!isCurrent())return null;
+        [src,dst]=[dst,src];onProgress(Math.min(width*2,items.length),items.length);await yieldToUI();if(!isCurrent())return null;
       }
       return src;
     }
-
-    async function renderDuplicates() {
-      const epoch = ++dupRenderEpoch;
-      const box = el('dupResults');
-      if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('dupCount').textContent = ''; return; }
-      lastDupShown = [];
-      dupRenderedPairs = [];
-      box.innerHTML = '<div class="scan-building"><span class="scan-spinner"></span><div><strong>Подготовка поиска дублей…</strong><div class="scan-building-detail">Большая ведомость может обрабатываться несколько секунд. Окно остаётся отзывчивым.</div></div></div>';
-      el('dupCount').textContent = 'Подготовка…';
+    function scanHeader(type,key,label,cls='') {
+      return `<th class="${cls}" data-scan-sort="${key}" data-scan-table="${type}"><div class="th-excel-wrap"><span class="th-excel-title">${label}</span><button type="button" class="th-filter-btn" data-scan-filter-col="${type}:${key}" aria-label="Фильтр: ${label}"></button></div></th>`;
+    }
+    function scanRowValues(type,key,it,pair,index) {
+      if(type==='dup') return {
+        mark:state.staryoRows.has(it.excelRow)?'+':'',pair:index+1,warehouse:it.warehouse||'',sku:it.sku||'',barcode:it.barcode||'',name:it.name||'',rating:Math.min(5,Math.max(0,Number(it.salesSegment)||0)),sales:fmtInt(it.sumSalesLast12M),stock:fmtStock(it.closingStock),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),match:duplicatePairLabel(pair),note:duplicatePairNote(pair)
+      }[key] ?? '';
+      const periods=state.report?.periods||[];
+      const lastSale=periods[pair.lastSaleIdx]?.label||'';
+      return {mark:state.staryoRows.has(it.excelRow)?'+':'',warehouse:it.warehouse||'',sku:it.sku||'',name:it.name||'',rating:Math.min(5,Math.max(0,Number(it.salesSegment)||0)),stock:fmtStock(it.closingStock),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),lastSale,silent:pair.silent}[key] ?? '';
+    }
+    function scanFilterOptions(type,key) {
+      const box=el(type==='dup'?'dupResults':'staleResults'), counts=new Map();
+      for(const row of box.querySelectorAll('tbody tr')){
+        const value=row.getAttribute(`data-f-${key}`)??'';
+        counts.set(value,(counts.get(value)||0)+1);
+      }
+      return [...counts].map(([value,count])=>({value,count,label:value||'(Пустые)'})).sort((a,b)=>ruCollator.compare(a.label,b.label,{numeric:true}));
+    }
+    function renderScanExcelOptions() {
+      if(!scanExcelMenu)return;
+      const q=el('scanEfSearch').value.trim().toLocaleLowerCase('ru');
+      const visible=scanExcelMenu.options.filter(o=>o.label.toLocaleLowerCase('ru').includes(q));
+      const selected=visible.filter(o=>scanExcelMenu.draft.has(o.value)).length;
+      const all=visible.length>0&&selected===visible.length;
+      const shown=visible.slice(0,scanExcelMenu.limit);
+      el('scanEfSelectAll').checked=all;
+      el('scanEfSelectAll').indeterminate=selected>0&&!all;
+      el('scanEfSelectAllLabel').textContent=q?'(Выделить найденные)':'(Выделить все)';
+      el('scanEfOptions').innerHTML=shown.map(o=>`<div class="ef-opt-row"><label class="ms-dd-option-label" title="${esc(o.label)}"><input class="supplier-dd-check" type="checkbox" data-scan-value="${esc(o.value)}" ${scanExcelMenu.draft.has(o.value)?'checked':''}><span class="ms-dd-option-text">${esc(o.label)}</span></label><span class="ef-opt-count">${fmtInt(o.count)}</span></div>`).join('')||'<p class="muted" style="padding:12px">Ничего не найдено</p>';
+      if(visible.length>shown.length)el('scanEfOptions').insertAdjacentHTML('beforeend','<button type="button" class="btn btn-secondary btn-sm" id="scanEfMore">Показать ещё</button>');
+      el('scanEfCountInfo').textContent=`Выбрано: ${scanExcelMenu.draft.size} из ${scanExcelMenu.options.length}`;
+    }
+    function syncScanFilterHeaders() {
+      document.querySelectorAll('[data-scan-filter-col]').forEach(btn=>{
+        const [type,key]=btn.dataset.scanFilterCol.split(':');
+        const filters=type==='dup'?dupTableFilters:staleTableFilters;
+        const active=Boolean(filters[key]);
+        btn.innerHTML=active?filterIcon:caretIcon;
+        const th=btn.closest('th');th.classList.toggle('is-col-filtered',active);th.classList.toggle('is-col-open',scanExcelMenu?.anchor===btn);
+      });
+    }
+    function closeScanExcelFilter() {
+      const anchor=scanExcelMenu?.anchor;scanExcelMenu=null;
+      el('scanExcelFilterPopover').classList.add('hidden');syncScanFilterHeaders();anchor?.focus({preventScroll:true});
+    }
+    function applyScanFilterSelection(type,key,draft,options) {
+      const filters=type==='dup'?dupTableFilters:staleTableFilters;
+      if(draft.size===options.length&&options.every(o=>draft.has(o.value)))delete filters[key];
+      else filters[key]=new Set(draft);
+      const box=el(type==='dup'?'dupResults':'staleResults');
+      applyScanTableFilters(box,filters,type==='dup');syncScanFilterHeaders();
+      if(type==='dup'){
+        lastDupShown=getFilteredDuplicatePairs(dupRenderedPairs);
+        el('dupCount').textContent=`Найдено пар: ${lastDupShown.length}${lastDupShown.length<dupRenderedPairs.length?` из ${dupRenderedPairs.length}`:''}`;
+      }else{
+        lastStaleShown=staleRenderedRows.filter((r,i)=>{const row=box.querySelectorAll('tbody tr')[i];return row&&row.style.display!=='none';});
+        el('staleCount').textContent=`Найдено: ${lastStaleShown.length}`;
+      }
+    }
+    function openScanExcelFilter(anchor) {
+      const [type,key]=anchor.dataset.scanFilterCol.split(':');
+      if(scanExcelMenu?.anchor===anchor){closeScanExcelFilter();return;}
+      if(excelMenu)closeExcelFilter();
+      const options=scanFilterOptions(type,key),filters=type==='dup'?dupTableFilters:staleTableFilters;
+      scanExcelMenu={type,key,anchor,options,limit:500,draft:new Set(filters[key]||options.map(o=>o.value))};
+      el('scanEfTitleText').textContent=anchor.closest('th').querySelector('.th-excel-title').textContent;
+      el('scanEfClearLabel').textContent=`Удалить фильтр с «${el('scanEfTitleText').textContent}»`;
+      el('scanEfClear').disabled=!filters[key];
+      el('scanEfSearch').value='';
+      const pop=el('scanExcelFilterPopover');pop.classList.toggle('ef-wide',key==='name'||key==='note');pop.classList.remove('hidden');
+      renderScanExcelOptions();fitFloatingMenu(pop,anchor);syncScanFilterHeaders();el('scanEfSearch').focus();
+    }
+    function getFilteredDuplicatePairs(pairs) {
+      const active=Object.entries(dupTableFilters).filter(([,set])=>set instanceof Set);
+      if(!active.length)return pairs;
+      return pairs.filter((pr,index)=>[pr.a,pr.b].some(it=>active.every(([key,values])=>values.has(String(scanRowValues('dup',key,it,pr,index))))));
+    }
+    async function renderDuplicates(pairsOverride=null) {
+      const epoch=++dupRenderEpoch,box=el('dupResults');
+      if(!state.report){box.innerHTML='<div class="scan-empty">Сначала загрузите ведомость</div>';el('dupCount').textContent='';return;}
+      lastDupShown=[];dupRenderedPairs=[];
+      box.innerHTML='<div class="scan-building"><span class="scan-spinner"></span><div><strong>Подготовка поиска дублей…</strong><div class="scan-building-detail">Таблица строится порциями, окно остаётся отзывчивым.</div></div></div>';
+      el('dupCount').textContent='Подготовка…';
       let pairs;
       try {
-        pairs = await findDuplicatePairs(dupThreshold, (phase, done, total) => {
-          if (epoch !== dupRenderEpoch) return;
-          el('dupCount').textContent = total ? `${phase}: ${fmtInt(done)} из ${fmtInt(total)}` : `${phase}: ${fmtInt(done)}`;
-          const detail = box.querySelector('.scan-building-detail');
-          if (detail) detail.textContent = total ? `Проверено ${fmtInt(done)} из примерно ${fmtInt(total)} кандидатов. Таблица продолжает создаваться.` : `Проверено кандидатов: ${fmtInt(done)}. Таблица продолжает создаваться.`;
-        }, () => epoch === dupRenderEpoch);
-      } catch (err) {
-        if (epoch === dupRenderEpoch) { box.innerHTML = `<div class="scan-empty">Не удалось построить таблицу: ${esc(err.message || err)}</div>`; el('dupCount').textContent = 'Ошибка поиска'; }
-        return;
+        pairs=pairsOverride?pairsOverride.slice():await findDuplicatePairs(dupThreshold,(phase,done,total)=>{
+          if(epoch!==dupRenderEpoch)return;
+          el('dupCount').textContent=total?`${phase}: ${fmtInt(done)} из ${fmtInt(total)}`:`${phase}: ${fmtInt(done)}`;
+          const detail=box.querySelector('.scan-building-detail');if(detail)detail.textContent=total?`Проверено ${fmtInt(done)} из примерно ${fmtInt(total)}. Идёт построение таблицы.`:`Проверено ${fmtInt(done)}. Идёт построение таблицы.`;
+        },()=>epoch===dupRenderEpoch);
+      }catch(err){if(epoch===dupRenderEpoch){box.innerHTML=`<div class="scan-empty">Не удалось построить таблицу: ${esc(err.message||err)}</div>`;el('dupCount').textContent='Ошибка поиска';}return;}
+      if(epoch!==dupRenderEpoch||pairs===null)return;
+      if(dupTableSort.key){
+        const sorted=await cooperativeScanSort(pairs,(a,b)=>{
+          const av=scanRowValues('dup',dupTableSort.key,a.a,a,0),bv=scanRowValues('dup',dupTableSort.key,b.a,b,0);
+          return ruCollator.compare(String(av),String(bv),{numeric:true})*(dupTableSort.dir==='asc'?1:-1);
+        },()=>epoch===dupRenderEpoch,(done,total)=>{el('dupCount').textContent=`Сортировка: ${fmtInt(done)} из ${fmtInt(total)}`;});
+        if(epoch!==dupRenderEpoch||sorted===null)return;pairs=sorted;
       }
-      if (epoch !== dupRenderEpoch || pairs === null) return;
-      dupRenderedPairs = pairs;
-      if (!pairs.length) { box.innerHTML = '<div class="scan-empty">Задвоенного товара не найдено. Попробуйте снизить порог совпадения.</div>'; el('dupCount').textContent = 'Пар не найдено'; return; }
-
-      const filters = ['pair','warehouse','sku','barcode','name','stock','sales','price','retail','rating','match','note'];
-      const labels = ['Пара','Склад','Артикул','Штрихкод','Наименование','Остаток','Продажи 36 мес','Цена','Розничная цена','Рейтинг','Совпадение','Примечание'];
-      const filterCell = (key, label) => `<th class="scan-filter-cell"><input type="search" data-scan-filter="${key}" aria-label="Фильтр: ${label}" placeholder="Фильтр…" value="${esc(dupTableFilters[key] || '')}" disabled /></th>`;
-      const header = ['<table class="scan-table"><thead><tr><th class="scan-mark" title="Отметка «+»">Неакт.</th><th>Пара</th><th>Склад</th><th>Артикул</th><th>Штрихкод</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 36 мес</th><th class="num">Цена</th><th class="num">Розничная цена</th><th>Рейтинг</th><th>Совпадение</th><th>Примечание</th></tr><tr class="scan-filter-row"><th></th>', ...filters.map((key,i)=>filterCell(key,labels[i])), '</tr></thead><tbody></tbody></table><div class="scan-render-progress" role="status">Подготовка строк…</div>'].join('');
-      box.innerHTML = header;
-      const tbody = box.querySelector('tbody');
-      const status = box.querySelector('.scan-render-progress');
-      const renderPair = (pr, i) => {
-        const no=i+1, match=duplicatePairLabel(pr), note=duplicatePairNote(pr);
-        const rowHtml = (it, first) => {
-          const rating=Math.min(5,Math.max(0,Number(it.salesSegment)||0));
-          const vals={pair:no,warehouse:it.warehouse||'',sku:it.sku||'',barcode:it.barcode||'',name:it.name||'',stock:fmtStock(it.closingStock),sales:fmtInt(salesLast36(it)),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),rating,match,note};
+      dupRenderedPairs=pairs;
+      if(!pairs.length){box.innerHTML='<div class="scan-empty">Задвоенного товара не найдено. Попробуйте снизить порог совпадения.</div>';el('dupCount').textContent='Пар не найдено';return;}
+      const headers=[['mark','Неакт.','scan-mark'],['pair','Пара',''],['warehouse','Склад',''],['sku','Артикул',''],['barcode','Штрихкод',''],['name','Наименование','col-name'],['rating','Рейтинг','seg-col'],['sales','Продажи 12 мес','num'],['stock','Остаток','num'],['price','Цена','num'],['retail','Розничная цена','num'],['match','Совпадение',''],['note','Примечание','']];
+      const thead=`<table class="scan-table"><thead><tr>${headers.map(([key,label,cls])=>scanHeader('dup',key,label,cls)).join('')}</tr></thead><tbody></tbody></table><div class="scan-render-progress" role="status">Подготовка строк…</div>`;
+      box.innerHTML=thead;syncScanFilterHeaders();const tbody=box.querySelector('tbody'),status=box.querySelector('.scan-render-progress');
+      const renderPair=(pr,i)=>{
+        const no=i+1,match=duplicatePairLabel(pr),note=duplicatePairNote(pr);
+        const rowHtml=(it,first)=>{
+          const vals={mark:state.staryoRows.has(it.excelRow)?'+':'',pair:no,warehouse:it.warehouse||'',sku:it.sku||'',barcode:it.barcode||'',name:it.name||'',rating:Math.min(5,Math.max(0,Number(it.salesSegment)||0)),sales:fmtInt(it.sumSalesLast12M),stock:fmtStock(it.closingStock),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),match,note};
           const attrs=Object.entries(vals).map(([k,v])=>`data-f-${k}="${esc(v)}"`).join(' ');
-          return `<tr data-scan-pair="${no}" ${attrs} class="${i%2===1?'scan-pair-alt':''}${first?' scan-pair-first':''}">${scanMarkCell(it)}${first?`<td rowspan="2">${no}</td>`:''}<td>${esc(it.warehouse||'')}</td><td>${esc(it.sku||'')}</td><td>${esc(it.barcode||'')}</td><td>${esc(it.name||'')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(salesLast36(it))}</td><td class="num">${fmtMoney(it.purchasePrice)}</td><td class="num">${fmtRetail(it)}</td><td class="num"><span class="seg-pill seg-${rating}">${rating}</span></td>${first?`<td rowspan="2"><span class="${pr.type==='exact'?'match-ok':pr.type==='contradiction'?'match-contra':'match-pct'}">${esc(match)}</span></td><td rowspan="2" class="scan-note">${esc(note)}</td>`:''}</tr>`;
-        };
-        return rowHtml(pr.a,true)+rowHtml(pr.b,false);
+          const rating=vals.rating;
+          return `<tr data-scan-pair="${no}" ${attrs} class="${i%2===1?'scan-pair-alt':''}${first?' scan-pair-first':''}">${scanMarkCell(it)}${first?`<td rowspan="2">${no}</td>`:''}<td>${esc(it.warehouse||'')}</td><td>${esc(it.sku||'')}</td><td>${esc(it.barcode||'')}</td><td>${esc(it.name||'')}</td><td class="num"><span class="seg-pill seg-${rating}">${rating}</span></td><td class="num">${fmtInt(it.sumSalesLast12M)}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtMoney(it.purchasePrice)}</td><td class="num">${fmtRetail(it)}</td>${first?`<td rowspan="2"><span class="${pr.type==='exact'?'match-ok':pr.type==='contradiction'?'match-contra':'match-pct'}">${esc(match)}</span></td><td rowspan="2" class="scan-note">${esc(note)}</td>`:''}</tr>`;
+        };return rowHtml(pr.a,true)+rowHtml(pr.b,false);
       };
-      const batchSize=40;
-      for (let start=0; start<pairs.length; start+=batchSize) {
-        if (epoch !== dupRenderEpoch) return;
-        const stop=Math.min(pairs.length,start+batchSize);
-        const html=[];
-        for(let i=start;i<stop;i++) html.push(renderPair(pairs[i],i));
-        tbody.insertAdjacentHTML('beforeend',html.join(''));
-        if(status) status.textContent=`Создание таблицы: ${fmtInt(stop)} из ${fmtInt(pairs.length)} пар`;
-        if (stop < pairs.length) await yieldToUI();
-      }
-      if (epoch !== dupRenderEpoch) return;
-      status?.remove();
-      box.querySelectorAll('[data-scan-filter]').forEach(input=>input.disabled=false);
-      applyScanTableFilters(box,dupTableFilters,true);
-      lastDupShown = getFilteredDuplicatePairs(pairs);
-      el('dupCount').textContent=`Найдено пар: ${lastDupShown.length}${lastDupShown.length<pairs.length?` из ${pairs.length}`:''}`;
-    }
-
-    function getFilteredDuplicatePairs(pairs) {
-      const active=Object.entries(dupTableFilters).filter(([,v])=>String(v||'').trim()).map(([key,value])=>[key,String(value).trim().toLocaleLowerCase('ru')]);
-      if(!active.length)return pairs;
-      return pairs.filter((pr,index)=>[pr.a,pr.b].some(it=>{
-        const values={pair:index+1,warehouse:it.warehouse||'',sku:it.sku||'',barcode:it.barcode||'',name:it.name||'',stock:fmtStock(it.closingStock),sales:fmtInt(salesLast36(it)),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),rating:Number(it.salesSegment)||0,match:duplicatePairLabel(pr),note:duplicatePairNote(pr)};
-        return active.every(([key,value])=>String(values[key]??'').toLocaleLowerCase('ru').includes(value));
-      }));
+      for(let start=0;start<pairs.length;start+=40){if(epoch!==dupRenderEpoch)return;const stop=Math.min(pairs.length,start+40),html=[];for(let i=start;i<stop;i++)html.push(renderPair(pairs[i],i));tbody.insertAdjacentHTML('beforeend',html.join(''));if(status)status.textContent=`Создание таблицы: ${fmtInt(stop)} из ${fmtInt(pairs.length)} пар`;if(stop<pairs.length)await yieldToUI();}
+      if(epoch!==dupRenderEpoch)return;status?.remove();applyScanTableFilters(box,dupTableFilters,true);syncScanFilterHeaders();
+      lastDupShown=getFilteredDuplicatePairs(pairs);el('dupCount').textContent=`Найдено пар: ${lastDupShown.length}${lastDupShown.length<pairs.length?` из ${pairs.length}`:''}`;
     }
 
     function findStaleProducts(monthsX) {
@@ -3713,37 +3768,37 @@
     }
 
     function renderStale() {
-      const box = el('staleResults');
-      if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('staleCount').textContent = ''; return; }
-      const { rows: allRows, periods } = findStaleProducts(staleMonthsSetting);
-      const rows = allRows;
-      // Б92: список больше не обрезается «первыми 500»: при сортировке от самых
-      // старых товары с 7–20 месяцами молчания раньше не попадали в таблицу.
-      staleRenderedRows = rows.slice(0, 10000);
-      lastStaleShown = staleRenderedRows.slice();
-      el('staleCount').textContent = rows.length ? `Найдено: ${rows.length}${rows.length > 10000 ? ' (показаны первые 10000)' : ''}` : 'Ничего не найдено';
-      el('staleSub').textContent = `Товар с остатком, который не продавался указанное число месяцев. Новый товар (ещё ни разу не продавался) не показывается.${staleCmpMap ? ' По загруженному эталону также исключён товар, чей остаток вырос.' : ' Загрузите эталон, чтобы также исключать товар с выросшим остатком.'} Галочка слева помечает товар неактуальным (отметка «+», как в главной таблице).`;
-      if (!rows.length) { box.innerHTML = '<div class="scan-empty">Неактуального товара нет: всё с остатком продавалось в этот срок.</div>'; return; }
-      const fields = ['warehouse','sku','name','stock','lastSale','silent','price','retail','rating'];
-      const labels = ['Склад','Артикул','Наименование','Остаток','Последняя продажа','Месяцев без продаж','Цена','Розничная цена','Рейтинг'];
-      const parts = ['<table class="scan-table"><thead><tr><th class="scan-mark" title="Отметка «+»">Неакт.</th><th>Склад</th><th>Артикул</th><th>Наименование</th><th class="num">Остаток</th><th>Последняя продажа</th><th class="num">Месяцев без продаж</th><th class="num">Цена</th><th class="num">Розничная цена</th><th>Рейтинг</th></tr><tr class="scan-filter-row"><th></th>'];
-      for (const [i,key] of fields.entries()) parts.push(`<th class="scan-filter-cell"><input type="search" data-scan-filter="${key}" aria-label="Фильтр: ${labels[i]}" placeholder="Фильтр…" value="${esc(staleTableFilters[key] || '')}" /></th>`);
-      parts.push('</tr></thead><tbody>');
-      for (const r of lastStaleShown) {
-        const it = r.it, lastSale = periods[r.lastSaleIdx]?.label || '', rating = Math.min(5,Math.max(0,Number(it.salesSegment)||0));
-        const vals={warehouse:it.warehouse||'',sku:it.sku||'',name:it.name||'',stock:fmtStock(it.closingStock),lastSale,silent:r.silent,price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),rating};
-        const attrs=Object.entries(vals).map(([k,v])=>`data-f-${k}="${esc(v)}"`).join(' ');
-        parts.push(`<tr ${attrs}>${scanMarkCell(it)}<td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td>${esc(lastSale)}</td><td class="num">${r.silent}</td><td class="num">${fmtMoney(it.purchasePrice)}</td><td class="num">${fmtRetail(it)}</td><td><span class="seg-pill seg-${rating}">${rating}</span></td></tr>`);
+      const box=el('staleResults');
+      if(!state.report){box.innerHTML='<div class="scan-empty">Сначала загрузите ведомость</div>';el('staleCount').textContent='';return;}
+      const {rows:allRows,periods}=findStaleProducts(staleMonthsSetting);
+      const rows=allRows.slice(0,10000);
+      if(staleTableSort.key){
+        const key=staleTableSort.key;
+        rows.sort((a,b)=>{
+          const av=scanRowValues('stale',key,a.it,a,0),bv=scanRowValues('stale',key,b.it,b,0);
+          return ruCollator.compare(String(av),String(bv),{numeric:true})*(staleTableSort.dir==='asc'?1:-1);
+        });
       }
-      parts.push('</tbody></table>'); box.innerHTML = parts.join('');
-      applyScanTableFilters(box, staleTableFilters, false);
-      lastStaleShown = rows.filter((_,i) => { const tr=box.querySelectorAll('tbody tr')[i]; return tr && tr.style.display !== 'none'; });
-      el('staleCount').textContent = `Найдено: ${lastStaleShown.length}`;
+      staleRenderedRows=rows;
+      el('staleSub').textContent=`Товар с остатком, который не продавался указанное число месяцев. Новый товар (ещё ни разу не продавался) не показывается.${staleCmpMap?' По загруженному эталону также исключён товар, чей остаток вырос.':' Загрузите эталон, чтобы также исключать товар с выросшим остатком.'} Галочка слева помечает товар неактуальным (отметка «+», как в главной таблице).`;
+      const headers=[['mark','Неакт.','scan-mark'],['warehouse','Склад',''],['sku','Артикул',''],['name','Наименование','col-name'],['rating','Рейтинг','seg-col'],['stock','Остаток','num'],['price','Цена','num'],['retail','Розничная цена','num'],['lastSale','Последняя продажа',''],['silent','Месяцев без продаж','num']];
+      const parts=[`<table class="scan-table"><thead><tr>${headers.map(([key,label,cls])=>scanHeader('stale',key,label,cls)).join('')}</tr></thead><tbody>`];
+      for(const r of rows){
+        const it=r.it,lastSale=periods[r.lastSaleIdx]?.label||'',rating=Math.min(5,Math.max(0,Number(it.salesSegment)||0));
+        const vals={mark:state.staryoRows.has(it.excelRow)?'+':'',warehouse:it.warehouse||'',sku:it.sku||'',name:it.name||'',rating,stock:fmtStock(it.closingStock),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),lastSale,silent:r.silent};
+        const attrs=Object.entries(vals).map(([k,v])=>`data-f-${k}="${esc(v)}"`).join(' ');
+        parts.push(`<tr ${attrs}>${scanMarkCell(it)}<td>${esc(it.warehouse||'')}</td><td>${esc(it.sku||'')}</td><td>${esc(it.name||'')}</td><td><span class="seg-pill seg-${rating}">${rating}</span></td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtMoney(it.purchasePrice)}</td><td class="num">${fmtRetail(it)}</td><td>${esc(lastSale)}</td><td class="num">${r.silent}</td></tr>`);
+      }
+      parts.push('</tbody></table>');box.innerHTML=parts.join('');syncScanFilterHeaders();
+      applyScanTableFilters(box,staleTableFilters,false);
+      lastStaleShown=rows.filter((r,i)=>box.querySelectorAll('tbody tr')[i]?.style.display!=='none');
+      el('staleCount').textContent=allRows.length?`Найдено: ${lastStaleShown.length}${allRows.length>10000?' (показаны первые 10000)':''}`:'Ничего не найдено';
+      if(!rows.length)box.innerHTML='<div class="scan-empty">Неактуального товара нет: всё с остатком продавалось в этот срок.</div>';
     }
 
     function readDupThreshold() {
       const raw = String(el('dupThreshold').value).trim().replace(',', '.');
-      const v = raw === '' ? 85 : Math.round(Number(raw));
+      const v = raw === '' ? 100 : Math.round(Number(raw));
       dupThreshold = Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 100;
       el('dupThreshold').value = String(dupThreshold);
       scanStore.set('ostatki.dupThreshold.v2', dupThreshold);
@@ -3754,34 +3809,29 @@
       el('staleMonths').value = String(staleMonthsSetting);
       scanStore.set('ostatki.staleMonths.v1', staleMonthsSetting);
     }
-    function applyScanTableFilters(box, filters, paired) {
-      const active = Object.entries(filters).filter(([,v]) => String(v || '').trim());
-      const rows = [...box.querySelectorAll('tbody tr')];
-      if (!paired) {
-        for (const row of rows) row.style.display = active.every(([k,v]) => String(row.dataset['f'+k[0].toUpperCase()+k.slice(1)]||'').toLocaleLowerCase('ru').includes(String(v).trim().toLocaleLowerCase('ru'))) ? '' : 'none';
-        return;
-      }
-      const groups = new Map();
-      for (const row of rows) { const id=row.dataset.scanPair; if(!groups.has(id))groups.set(id,[]);groups.get(id).push(row); }
-      for (const group of groups.values()) {
-        const show = !active.length || group.some(row => active.every(([k,v]) => String(row.dataset['f'+k[0].toUpperCase()+k.slice(1)]||'').toLocaleLowerCase('ru').includes(String(v).trim().toLocaleLowerCase('ru'))));
-        for (const row of group) row.style.display = show ? '' : 'none';
-      }
+    function applyScanTableFilters(box,filters,paired) {
+      const active=Object.entries(filters).filter(([,set])=>set instanceof Set);
+      const rows=[...box.querySelectorAll('tbody tr')];
+      const rowMatches=row=>active.every(([key,values])=>values.has(row.getAttribute(`data-f-${key}`)??''));
+      if(!paired){for(const row of rows)row.style.display=rowMatches(row)?'':'none';return;}
+      const groups=new Map();for(const row of rows){const id=row.dataset.scanPair;if(!groups.has(id))groups.set(id,[]);groups.get(id).push(row);}
+      for(const group of groups.values()){const show=!active.length||group.some(row=>rowMatches(row));for(const row of group)row.style.display=show?'':'none';}
     }
-    el('dupResults')?.addEventListener('input', e => {
-      const input=e.target.closest('[data-scan-filter]'); if(!input)return;
-      dupTableFilters[input.dataset.scanFilter]=input.value;
-      const box=el('dupResults'); applyScanTableFilters(box,dupTableFilters,true);
-      lastDupShown=getFilteredDuplicatePairs(dupRenderedPairs);
-      el('dupCount').textContent=`Найдено пар: ${lastDupShown.length}${lastDupShown.length<dupRenderedPairs.length?` из ${dupRenderedPairs.length}`:''}`;
-    });
-    el('staleResults')?.addEventListener('input', e => {
-      const input=e.target.closest('[data-scan-filter]'); if(!input)return;
-      staleTableFilters[input.dataset.scanFilter]=input.value;
-      const box=el('staleResults'); applyScanTableFilters(box,staleTableFilters,false);
-      lastStaleShown=staleRenderedRows.filter((_,i)=>{const row=box.querySelectorAll('tbody tr')[i];return row&&row.style.display!=='none';});
-      el('staleCount').textContent=`Найдено: ${lastStaleShown.length}`;
-    });
+    el('dupResults')?.addEventListener('click',e=>{const btn=e.target.closest('[data-scan-filter-col]');if(btn)openScanExcelFilter(btn);});
+    el('staleResults')?.addEventListener('click',e=>{const btn=e.target.closest('[data-scan-filter-col]');if(btn)openScanExcelFilter(btn);});
+    el('dupResults')?.addEventListener('click',e=>{const th=e.target.closest('th[data-scan-sort]');if(th&&!e.target.closest('[data-scan-filter-col]')){dupTableSort.key=th.dataset.scanSort;dupTableSort.dir=dupTableSort.dir==='asc'?'desc':'asc';renderDuplicates(dupRenderedPairs).catch(err=>showToast(err.message));}});
+    el('staleResults')?.addEventListener('click',e=>{const th=e.target.closest('th[data-scan-sort]');if(th&&!e.target.closest('[data-scan-filter-col]')){staleTableSort.key=th.dataset.scanSort;staleTableSort.dir=staleTableSort.dir==='asc'?'desc':'asc';renderStale();}});
+    el('scanEfCloseBtn').addEventListener('click',closeScanExcelFilter);
+    el('scanEfCancel').addEventListener('click',closeScanExcelFilter);
+    el('scanEfSearch').addEventListener('input',renderScanExcelOptions);
+    el('scanEfSelectAll').addEventListener('change',e=>{const q=el('scanEfSearch').value.trim().toLocaleLowerCase('ru');for(const o of scanExcelMenu.options.filter(o=>o.label.toLocaleLowerCase('ru').includes(q))){if(e.target.checked)scanExcelMenu.draft.add(o.value);else scanExcelMenu.draft.delete(o.value);}renderScanExcelOptions();});
+    el('scanEfOptions').addEventListener('change',e=>{const input=e.target.closest('[data-scan-value]');if(!input)return;if(input.checked)scanExcelMenu.draft.add(input.dataset.scanValue);else scanExcelMenu.draft.delete(input.dataset.scanValue);renderScanExcelOptions();});
+    el('scanEfOptions').addEventListener('click',e=>{if(e.target.id==='scanEfMore'){scanExcelMenu.limit+=500;renderScanExcelOptions();}});
+    el('scanEfOk').addEventListener('click',()=>{if(!scanExcelMenu)return;const {type,key,draft,options}=scanExcelMenu;applyScanFilterSelection(type,key,draft,options);closeScanExcelFilter();});
+    el('scanEfClear').addEventListener('click',()=>{if(!scanExcelMenu)return;const {type,key}=scanExcelMenu;const filters=type==='dup'?dupTableFilters:staleTableFilters;delete filters[key];const box=el(type==='dup'?'dupResults':'staleResults');applyScanTableFilters(box,filters,type==='dup');if(type==='dup'){lastDupShown=getFilteredDuplicatePairs(dupRenderedPairs);el('dupCount').textContent=`Найдено пар: ${lastDupShown.length}`;}else{lastStaleShown=staleRenderedRows.filter((r,i)=>box.querySelectorAll('tbody tr')[i]?.style.display!=='none');el('staleCount').textContent=`Найдено: ${lastStaleShown.length}`;}closeScanExcelFilter();});
+    for(const [id,dir] of [['scanEfSortAsc','asc'],['scanEfSortDesc','desc']])el(id).addEventListener('click',()=>{if(!scanExcelMenu)return;const {type,key}=scanExcelMenu;closeScanExcelFilter();if(type==='dup'){dupTableSort.key=key;dupTableSort.dir=dir;renderDuplicates(dupRenderedPairs).catch(err=>showToast(err.message));}else{staleTableSort.key=key;staleTableSort.dir=dir;renderStale();}});
+    document.addEventListener('click',e=>{if(scanExcelMenu&&!e.target.closest('#scanExcelFilterPopover,[data-scan-filter-col]'))closeScanExcelFilter();});
+    document.addEventListener('keydown',e=>{if(scanExcelMenu&&e.key==='Escape'){e.stopPropagation();closeScanExcelFilter();}if(scanExcelMenu&&e.key==='Enter'&&e.target===el('scanEfSearch'))el('scanEfOk').click();});
     el('btnDuplicates')?.addEventListener('click', () => {
       if (!state.report) { showToast('Сначала загрузите ведомость'); return; }
       el('dupThreshold').value = String(dupThreshold);
@@ -3854,21 +3904,20 @@
     }
     el('btnDupExport')?.addEventListener('click', () => {
       if (!lastDupShown.length) { showToast('Нет данных для сохранения'); return; }
-      const headers = ['Неактуальный', 'Пара', 'Склад', 'Артикул', 'Штрихкод', 'Наименование', 'Остаток', 'Продажи 36 мес', 'Цена', 'Розничная цена', 'Рейтинг', 'Совпадение', 'Примечание'];
+      const headers = ['Неактуальный', 'Пара', 'Склад', 'Артикул', 'Штрихкод', 'Наименование', 'Рейтинг', 'Продажи 12 мес', 'Остаток', 'Цена', 'Розничная цена', 'Совпадение', 'Примечание'];
       const rows = [];
       lastDupShown.forEach((pr, i) => {
-        const match = pr.type === 'exact' ? 'ОК' : pr.type === 'contradiction' ? 'Противоречие' : `${pr.nameSim}%`;
-        const note = pr.type === 'exact' ? pr.kind : pr.type === 'contradiction' ? (pr.reason || pr.kind) : 'название';
-        for (const it of [pr.a, pr.b]) rows.push([state.staryoRows.has(it.excelRow) ? '+' : '', String(i + 1), it.warehouse || '', it.sku || '', it.barcode || '', it.name || '', String(Number(it.closingStock) || 0), String(salesLast36(it)), String(Number(it.purchasePrice)||0), String(Number(it.retailPrice)||0), String(Number(it.salesSegment)||0), match, note]);
+        const match = duplicatePairLabel(pr), note = duplicatePairNote(pr);
+        for (const it of [pr.a, pr.b]) rows.push([state.staryoRows.has(it.excelRow) ? '+' : '', String(i + 1), it.warehouse || '', it.sku || '', it.barcode || '', it.name || '', String(Number(it.salesSegment)||0), String(Number(it.sumSalesLast12M)||0), String(Number(it.closingStock) || 0), String(Number(it.purchasePrice)||0), String(Number(it.retailPrice)||0), match, note]);
       });
       exportScanTable(`Задвоенный товар, ${new Date().toLocaleDateString('ru-RU')}.xlsx`, 'Задвоенный товар', headers, rows, [6, 7, 8, 9, 10]);
     });
     el('btnStaleExport')?.addEventListener('click', () => {
       if (!lastStaleShown.length) { showToast('Нет данных для сохранения'); return; }
       const periods = state.report?.periods || [];
-      const headers = ['Неактуальный', 'Склад', 'Артикул', 'Наименование', 'Остаток', 'Последняя продажа', 'Месяцев без продаж', 'Цена', 'Розничная цена', 'Рейтинг'];
-      const rows = lastStaleShown.map(r => [state.staryoRows.has(r.it.excelRow) ? '+' : '', r.it.warehouse || '', r.it.sku || '', r.it.name || '', String(Number(r.it.closingStock) || 0), periods[r.lastSaleIdx]?.label || '', String(r.silent), String(Number(r.it.purchasePrice)||0), String(Number(r.it.retailPrice)||0), String(Number(r.it.salesSegment)||0)]);
-      exportScanTable(`Неактуальный товар, ${new Date().toLocaleDateString('ru-RU')}.xlsx`, 'Неактуальный товар', headers, rows, [4, 6, 7, 8, 9]);
+      const headers = ['Неактуальный', 'Склад', 'Артикул', 'Наименование', 'Рейтинг', 'Остаток', 'Цена', 'Розничная цена', 'Последняя продажа', 'Месяцев без продаж'];
+      const rows = lastStaleShown.map(r => [state.staryoRows.has(r.it.excelRow) ? '+' : '', r.it.warehouse || '', r.it.sku || '', r.it.name || '', String(Number(r.it.salesSegment)||0), String(Number(r.it.closingStock) || 0), String(Number(r.it.purchasePrice)||0), String(Number(r.it.retailPrice)||0), periods[r.lastSaleIdx]?.label || '', String(r.silent)]);
+      exportScanTable(`Неактуальный товар, ${new Date().toLocaleDateString('ru-RU')}.xlsx`, 'Неактуальный товар', headers, rows, [5, 6, 7, 9]);
     });
 
     el('btnLoadEtalon').addEventListener('click',()=>el('etalonFileInput').click());

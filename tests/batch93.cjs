@@ -39,13 +39,14 @@ const tick=(ms=90)=>new Promise(r=>setTimeout(r,ms));
 const rowsText=(id)=>[...d.querySelectorAll(`#${id} tr`)].map(tr=>tr.textContent);
 const pairRow=(needle)=>[...d.querySelectorAll('#dupResults tbody tr')].find(tr=>tr.textContent.includes(needle)&&tr.lastElementChild.getAttribute('rowspan')==='2');
 const pairMatch=row=>row.children[row.children.length-2].textContent;const pairNote=row=>row.lastElementChild.textContent;
+const applyScanFilter=async(type,key,query)=>{d.querySelector(`[data-scan-filter-col="${type}:${key}"]`).click();await tick();const all=d.getElementById('scanEfSelectAll');if(all.checked){all.checked=false;all.dispatchEvent(new w.Event('change',{bubbles:true}));}const search=d.getElementById('scanEfSearch');search.value=query;search.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();const select=d.getElementById('scanEfSelectAll');select.checked=true;select.dispatchEvent(new w.Event('change',{bubbles:true}));d.getElementById('scanEfOk').click();await tick();};
 (async()=>{try{
  await tick();
  d.getElementById('btnDuplicates').click();await tick();
  assert.equal(d.getElementById('dupThreshold').value,'100','Б95: новый дефолт совпадения — 100%, прежнее сохранённое 85% не применяется');
  d.getElementById('dupThreshold').value='85';d.getElementById('dupThreshold').dispatchEvent(new w.Event('input',{bubbles:true}));await tick(160);
  const head=[...d.querySelectorAll('#dupResults thead th')].map(th=>th.textContent).join('|');
- assert.match(head,/Продажи 36 мес/,'Б93: столбец продаж за 36 месяцев');
+ assert.match(head,/Продажи 12 мес/,'Б96: показывается продажа за 12 месяцев, анализ остаётся за 36');
  let txt=rowsText('dupResults').join(' ');
  assert.ok(!txt.includes('Шланг душевой'),'Б93: разные штрихкод и артикул — пары в таблице нет (случай со снимка)');
  assert.ok(!txt.includes('Грунтовка глубокая'),'Б93: продавался 44 мес назад — вне 36-месячного анализа');
@@ -61,15 +62,16 @@ const pairMatch=row=>row.children[row.children.length-2].textContent;const pairN
  assert.ok(!d.getElementById('dupOnlyContra'),'Б94: лишняя отдельная галочка «Только противоречия» удалена');
  assert.ok(!d.getElementById('dupWhSelect')&&!d.getElementById('staleWhSelect'),'Б94: отдельные выпадающие списки «Все склады» удалены');
  assert.match(head,/Совпадение.*Примечание/,'Б94: основание совпадения в отдельной колонке');
- assert.match(head,/Розничная цена.*Рейтинг/,'Б94: в таблице есть розничная цена и рейтинг');
+ assert.match(head,/Наименование.*Рейтинг.*Продажи 12 мес.*Остаток/,'Б96: рейтинг после имени, затем продажи и остаток');
+ assert.ok([...d.querySelectorAll('#dupResults thead th')].findIndex(th=>th.textContent.includes('Рейтинг'))===[...d.querySelectorAll('#dupResults thead th')].findIndex(th=>th.textContent.includes('Наименование'))+1,'Б96: рейтинг сразу после наименования');
  assert.match(head,/Цена/,'Б94: в таблице есть закупочная цена');
- assert.ok(d.querySelector('#dupResults [data-scan-filter="warehouse"]'),'Б94: фильтры по складу встроены в шапку таблицы');
+ assert.ok(d.querySelector('#dupResults [data-scan-filter-col="dup:warehouse"]'),'Б96: фильтр воронкой в заголовке таблицы');
+ assert.ok(!d.querySelector('#dupResults .scan-filter-row'),'Б96: отдельной строки странных текстовых фильтров больше нет');
  assert.doesNotMatch(fs.readFileSync('internal/server/web/app.js','utf8'),/pairs\.slice\(0, ?1000\)|g\.length > 300/,'Б94: результаты дублей не ограничены 1000 парами или 300 кандидатами');
- const nameFilter=d.querySelector('#dupResults [data-scan-filter="name"]');
- nameFilter.value='американка';nameFilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
- assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 1/,'Б94: фильтр шапки ограничивает пары');
- nameFilter.value='';nameFilter.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
- assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б94: очистка фильтра возвращает пары');
+ await applyScanFilter('dup','name','американка');
+ assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 1/,'Б96: Excel-меню фильтра с поиском ограничивает пары');
+ d.querySelector('#dupResults [data-scan-filter-col="dup:name"]').click();await tick();d.getElementById('scanEfClear').click();await tick();
+ assert.match(d.getElementById('dupCount').textContent,/Найдено пар: 5/,'Б96: очистка Excel-фильтра возвращает пары');
  // Процент противоречия меняется — таблица переписывается сразу: 70 -> 40.
  const cp=d.getElementById('dupContraPct');
  assert.ok(cp,'Б93: поле процента противоречия есть');
@@ -79,11 +81,11 @@ const pairMatch=row=>row.children[row.children.length-2].textContent;const pairN
  // В окне неактуальных тоже цены и рейтинг, фильтры работают в самой шапке.
  d.getElementById('btnStaleProducts').click();await tick();
  const staleHead=[...d.querySelectorAll('#staleResults thead th')].map(th=>th.textContent).join('|');
- assert.match(staleHead,/Цена.*Розничная цена.*Рейтинг/,'Б94: таблица неактуальных содержит обе цены и рейтинг');
- assert.ok(d.querySelector('#staleResults [data-scan-filter="warehouse"]'),'Б94: фильтры таблицы неактуальных расположены в шапке');
- const staleName=d.querySelector('#staleResults [data-scan-filter="name"]');staleName.value='Грунтовка';staleName.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();
+ assert.match(staleHead,/Наименование.*Рейтинг.*Остаток.*Цена.*Розничная цена/,'Б96: рейтинг после имени, цена и розница сразу после остатка');
+ assert.ok(d.querySelector('#staleResults [data-scan-filter-col="stale:warehouse"]'),'Б96: Excel-фильтр неактуальных в шапке');
+ await applyScanFilter('stale','name','Грунтовка');
  assert.match(d.getElementById('staleCount').textContent,/Найдено: 1/,'Б94: фильтр неактуальных применяется живьём');
  const staleRow=[...d.querySelectorAll('#staleResults tbody tr')].find(tr=>tr.style.display!=='none');
  assert.match(staleRow.textContent,/Грунтовка глубокая/,'Б94: найденная строка соответствует фильтру');
- console.log('BATCH-93/94: contradiction, complete 36-month results, header filters, prices and rating: OK');
+ console.log('BATCH-93/96: contradiction, 36-month matching, Excel filters, columns/prices/rating: OK');
 }catch(e){console.error(e);process.exitCode=1;}finally{w.close();}})();

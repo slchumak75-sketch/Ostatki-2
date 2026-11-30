@@ -3127,11 +3127,6 @@ input[type="number"]:focus-visible { outline: none; box-shadow: none; }
 .match-pct { font-weight: 700; }
 .scan-empty { padding: 18px; color: var(--text-muted); text-align: center; }
 
-/* Б94: быстрые фильтры в заголовках двух скан-таблиц, как в Excel. */
-.scan-table .scan-filter-row th { position: sticky; top: 29px; padding: 3px 4px; z-index: 2; background: var(--surface-2, #f3efe8); }
-.scan-table .scan-filter-row th:first-child { left: 0; }
-.scan-filter-cell input { width: 100%; min-width: 54px; max-width: 150px; box-sizing: border-box; padding: 3px 5px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface, #fff); color: var(--text); font: inherit; font-size: 10px; }
-.scan-table .scan-filter-cell input:focus { outline: 2px solid var(--accent, #8a6b39); outline-offset: -1px; }
 .scan-note { min-width: 150px; max-width: 260px; white-space: normal; }
 
 /* Б95: поиск дублей отдаёт управление UI между блоками работы, показывая живой прогресс. */
@@ -3140,3 +3135,8 @@ input[type="number"]:focus-visible { outline: none; box-shadow: none; }
 .scan-spinner { flex:0 0 20px; width:20px; height:20px; border:3px solid var(--border-strong,#ddd); border-top-color:var(--accent,#8a6b39); border-radius:50%; animation:scan-spin .8s linear infinite; }
 @keyframes scan-spin { to { transform:rotate(360deg); } }
 .scan-render-progress { position:sticky; bottom:0; padding:7px 10px; background:var(--surface-2,#f3efe8); border-top:1px solid var(--border-strong); color:var(--text-muted); font-size:11px; }
+
+/* Б96: заголовки окон анализа используют те же кнопки Excel-фильтра, что «Ведомость». */
+.scan-table thead th.is-col-filtered { background: var(--primary-soft) !important; color: var(--primary) !important; }
+.scan-table thead th.is-col-filtered .th-filter-btn { background: var(--primary); border-color: var(--primary); color: #fff; }
+.scan-table thead th.is-col-open .th-filter-btn { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
