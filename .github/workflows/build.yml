@@ -433,7 +433,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suffix: "7.42", theme: islands,  design: "острова+" }
+          - { suffix: "7.43", theme: islands,  design: "острова+" }
 
     steps:
       - name: Клонирование репозитория
