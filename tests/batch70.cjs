@@ -46,9 +46,10 @@ const tick=()=>new Promise(r=>setTimeout(r,60));
  d.getElementById('btnMailSettingsOk').click();await tick();
  const mailPost=calls.find(c=>c.path==='api/settings/mail'&&c.body);
  assert.equal(mailPost.body.host,'smtp.example.ru');assert.equal(mailPost.body.port,465);assert.equal(mailPost.body.useTLS,true);
- // Вкладка «Заказ»: крайне правый столбец «Почта».
- const headCells=[...d.querySelectorAll('#suppliersTable thead th')];
- assert.equal(headCells.at(-1).textContent.trim(),'Почта','Б70: «Почта» — крайне правый столбец');
+ // Вкладка «Заказ»: после «Почта» стоит отдельное действие очистки.
+ const headCells=[...d.querySelectorAll('#suppliersTable thead th')].map(th=>th.textContent.trim());
+ assert.equal(headCells.at(-2),'Почта','Б70: «Почта» сохранена перед новой колонкой');
+ assert.equal(headCells.at(-1),'Очистить заказ','Б98: очистка заказа добавлена после почты');
  d.querySelector('[data-sup-row-check]').click();await tick(); // отметить поставщика — как в работе
  const mailBtn=d.querySelector('[data-mail-sup]');
  assert.ok(mailBtn,'Б70: кнопка «Почта» у готового поставщика');

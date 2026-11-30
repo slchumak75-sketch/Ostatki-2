@@ -276,6 +276,7 @@ jobs:
           npm install --prefix /tmp/ui-check jsdom@26 --no-audit --no-fund
           NODE_PATH=/tmp/ui-check/node_modules node tests/excel-filters.cjs
           node tests/batch97.cjs
+          NODE_PATH=/tmp/ui-check/node_modules node tests/filter-performance.cjs
           NODE_PATH=/tmp/ui-check/node_modules node tests/relevant-items.cjs
           NODE_PATH=/tmp/ui-check/node_modules node tests/nomenclature-properties.cjs
           NODE_PATH=/tmp/ui-check/node_modules node tests/clear-database.cjs
@@ -432,7 +433,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suffix: "7.41", theme: islands,  design: "острова+" }
+          - { suffix: "7.42", theme: islands,  design: "острова+" }
 
     steps:
       - name: Клонирование репозитория

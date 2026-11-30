@@ -2,7 +2,7 @@ const fs=require('node:fs'),assert=require('node:assert/strict');
 const html=fs.readFileSync('internal/server/web/index.html','utf8');
 const js=fs.readFileSync('internal/server/web/app.js','utf8');
 const win=fs.readFileSync('internal/desktop/open_windows.go','utf8');
-assert.match(html,/Вариант 7\.41/,'Б94: номер релиза обновлён');
+assert.match(html,/Вариант 7\.42/,'Б94: номер релиза обновлён');
 assert.doesNotMatch(html,/id="(?:dupOnlyContra|dupWhSelect|staleWhSelect)"/,'Б94: лишние отдельные контролы удалены');
 assert.match(js,/data-scan-filter-col/,'Б96: в заголовках фильтры с меню как в Excel');
 assert.match(html,/id="scanExcelFilterPopover"/,'Б96: используется отдельное меню Excel-фильтра для скан-таблиц');
