@@ -2229,20 +2229,16 @@
     if (!container || !track || !thumb) return;
     const viewportHeight = container.clientHeight;
     const measuredHeight = container.scrollHeight;
-    let contentHeight = measuredHeight;
-    let scrollRange = Math.max(0, measuredHeight - viewportHeight);
-    const hasVirtualRows = state.filteredItems.length > VIRTUAL_THRESHOLD;
-    // During a virtual-window replacement the browser can briefly report only
-    // the currently mounted rows. Keep the scrollbar alive and use the known
-    // virtual extent until the spacer rows have completed layout.
-    if (hasVirtualRows && scrollRange <= 1 && viewportHeight > 0) {
-      const headHeight = el('itemsTable')?.querySelector('thead')?.getBoundingClientRect().height || 0;
-      const footHeight = el('tableFoot')?.getBoundingClientRect().height || 0;
-      contentHeight = Math.max(measuredHeight, state.filteredItems.length * VIRTUAL_ROW_HEIGHT + headHeight + footHeight);
-      scrollRange = Math.max(0, contentHeight - viewportHeight);
-    }
+    const headHeight = el('itemsTable')?.querySelector('thead')?.getBoundingClientRect().height || 0;
+    const footHeight = el('tableFoot')?.getBoundingClientRect().height || 0;
+    // Prefer actual scroll geometry, but retain a row-count estimate as a
+    // fallback: Chromium/WebView can briefly report a collapsed scrollHeight
+    // while the table is laying out or replacing its virtual window.
+    const expectedHeight = headHeight + state.filteredItems.length * VIRTUAL_ROW_HEIGHT + footHeight;
+    const contentHeight = Math.max(measuredHeight, expectedHeight);
+    const scrollRange = Math.max(0, contentHeight - viewportHeight);
     const trackHeight = track.clientHeight || viewportHeight;
-    if ((scrollRange <= 1 && !hasVirtualRows) || trackHeight <= 0 || viewportHeight <= 0) {
+    if (scrollRange <= 1 || trackHeight <= 0 || viewportHeight <= 0) {
       track.hidden = true;
       return;
     }
@@ -2256,6 +2252,7 @@
     thumb.setAttribute('aria-valuenow', String(Math.round(container.scrollTop)));
   }
 
+  let tableScrollbarResizeObserver = null;
   let tableScrollbarDrag = null;
   let tableScrollbarLastPointerDownAt = 0;
   let tableScrollbarLastJumpAt = 0;
@@ -2323,6 +2320,10 @@
     });
     container.addEventListener('scroll', syncTableOrderScrollbar, {passive:true});
     window.addEventListener('resize', syncTableOrderScrollbar, {passive:true});
+    if (typeof window.ResizeObserver === 'function') {
+      tableScrollbarResizeObserver = new window.ResizeObserver(syncTableOrderScrollbar);
+      tableScrollbarResizeObserver.observe(container);
+    }
     requestAnimationFrame(syncTableOrderScrollbar);
   }
 
