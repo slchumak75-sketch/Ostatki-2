@@ -7,6 +7,7 @@ const fs=require('node:fs'),assert=require('node:assert/strict');
 // если штрихкод или артикул не ноль; анализ дублей — продажи за 36 месяцев.
 const dom=new JSDOM(fs.readFileSync('internal/server/web/index.html','utf8'),{url:'http://app.test',runScripts:'outside-only',pretendToBeVisual:true});
 const w=dom.window,d=w.document;
+w.localStorage.setItem('ostatki.dupThreshold.v1','85'); // Б95: старый порог не перебивает новый дефолт 100%
 w.scrollTo=()=>{};w.setInterval=()=>1;
 const periods=Array.from({length:48},(_,i)=>({label:`М${i+1}`}));
 const mk=(excelRow,sku,barcode,name,warehouse,monthlySales)=>({excelRow,sku,barcode,name,warehouse,group:'Группа',supplier:'Поставщик',closingStock:5,sumSalesLast12M:0,salesSegment:3,purchasePrice:2,monthlySales,autoOrderQty:0,finalOrderQty:0,manualOverride:null});
@@ -41,6 +42,8 @@ const pairMatch=row=>row.children[row.children.length-2].textContent;const pairN
 (async()=>{try{
  await tick();
  d.getElementById('btnDuplicates').click();await tick();
+ assert.equal(d.getElementById('dupThreshold').value,'100','Б95: новый дефолт совпадения — 100%, прежнее сохранённое 85% не применяется');
+ d.getElementById('dupThreshold').value='85';d.getElementById('dupThreshold').dispatchEvent(new w.Event('input',{bubbles:true}));await tick(160);
  const head=[...d.querySelectorAll('#dupResults thead th')].map(th=>th.textContent).join('|');
  assert.match(head,/Продажи 36 мес/,'Б93: столбец продаж за 36 месяцев');
  let txt=rowsText('dupResults').join(' ');

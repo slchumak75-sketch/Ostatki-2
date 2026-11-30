@@ -8,24 +8,32 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
 const (
-	smCxScreen      = 0
-	smCyScreen      = 1
-	swShowMaximized = 3
+	smCxScreen            = 0
+	smCyScreen            = 1
+	swShowMaximized       = 3
+	eventSystemMoveSizeEnd = 0x000B
 )
 
 var (
-	user32DLL         = syscall.NewLazyDLL("user32.dll")
-	procGetSysMetrics       = user32DLL.NewProc("GetSystemMetrics")
-	procEnumWindows         = user32DLL.NewProc("EnumWindows")
-	procIsWindowVisible     = user32DLL.NewProc("IsWindowVisible")
-	procShowWindow          = user32DLL.NewProc("ShowWindow")
-	procGetWindowProcessID  = user32DLL.NewProc("GetWindowThreadProcessId")
+	user32DLL              = syscall.NewLazyDLL("user32.dll")
+	procGetSysMetrics      = user32DLL.NewProc("GetSystemMetrics")
+	procEnumWindows        = user32DLL.NewProc("EnumWindows")
+	procIsWindowVisible    = user32DLL.NewProc("IsWindowVisible")
+	procShowWindow         = user32DLL.NewProc("ShowWindow")
+	procGetWindowText      = user32DLL.NewProc("GetWindowTextW")
+	procSetWinEventHook    = user32DLL.NewProc("SetWinEventHook")
+	procGetMessage         = user32DLL.NewProc("GetMessageW")
+	procTranslateMessage   = user32DLL.NewProc("TranslateMessage")
+	procDispatchMessage    = user32DLL.NewProc("DispatchMessageW")
 
 	shell32DLL       = syscall.NewLazyDLL("shell32.dll")
 	procShellExecute = shell32DLL.NewProc("ShellExecuteW")
@@ -33,6 +41,9 @@ var (
 	kernel32DLL       = syscall.NewLazyDLL("kernel32.dll")
 	procGetConsoleWnd = kernel32DLL.NewProc("GetConsoleWindow")
 	procFreeConsole   = kernel32DLL.NewProc("FreeConsole")
+
+	appWindowMoveHook uintptr
+	appWindowPinOnce sync.Once
 )
 
 // HideConsole отключает процесс от консоли, из которой он был запущен:
@@ -125,11 +136,11 @@ func OpenAppWindow(url string) error {
 			"--disable-features=TranslateUI",
 		)
 		if err := cmd.Start(); err == nil {
-			// Chromium/Edge иногда открывает app-окно в обычном размере,
-			// несмотря на --start-maximized (особенно при восстановлении
-			// сохранённой позиции). Повторно применяем Win32 maximize именно
-			// к окну процесса браузера после появления top-level HWND.
-			go maximizeBrowserWindow(cmd.Process.Pid)
+			// Chromium может передать запуск существующему процессу, поэтому
+			// находим окно по заголовку и дополнительно фиксируем maximize после
+			// перетаскивания, чтобы оно не оставалось в плавающем состоянии.
+			go maximizeAppWindow("Заказ — Вариант")
+			go pinAppWindowAfterMove()
 			return nil
 		}
 	}
@@ -154,14 +165,17 @@ func OpenAppWindow(url string) error {
 	if ret <= 32 {
 		return fmt.Errorf("ShellExecuteW error code %d: %w", ret, callErr)
 	}
+	go maximizeAppWindow("Заказ — Вариант")
+	go pinAppWindowAfterMove()
 	return nil
 }
 
-// maximizeBrowserWindow ждёт основное окно Chromium и разворачивает его
-// системным состоянием SW_MAXIMIZE (кнопка окна становится «сдвоенный квадрат»,
-// в отличие от полноэкранного режима без рамки).
-func maximizeBrowserWindow(pid int) {
-	if pid <= 0 {
+// maximizeAppWindow ищет видимые окна по заголовку страницы, а не PID
+// процесса-лаунчера: Chromium может передать --app URL уже работающему
+// процессу, поэтому PID cmd.Process не обязательно владеет новым окном.
+// SW_MAXIMIZE разворачивает обычное окно с рамкой, не включает fullscreen.
+func maximizeAppWindow(titleFragment string) {
+	if titleFragment == "" {
 		return
 	}
 	found := false
@@ -170,22 +184,64 @@ func maximizeBrowserWindow(pid int) {
 		if visible == 0 {
 			return 1
 		}
-		var windowPID uint32
-		procGetWindowProcessID.Call(hwnd, uintptr(unsafe.Pointer(&windowPID)))
-		if int(windowPID) != pid {
+		buf := make([]uint16, 512)
+		length, _, _ := procGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if length == 0 || !strings.Contains(syscall.UTF16ToString(buf), titleFragment) {
 			return 1
 		}
 		procShowWindow.Call(hwnd, uintptr(swShowMaximized))
 		found = true
-		return 0
+		return 1 // развернуть все экземпляры окна приложения, если их несколько
 	})
 	for i := 0; i < 200; i++ {
+		found = false
 		procEnumWindows.Call(callback, 0)
 		if found {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// pinAppWindowAfterMove reinstates maximized state when Windows reports that
+// the app window has finished moving/resizing (for example, drag from titlebar
+// restores a maximized window to a floating one). A locked OS thread pumps
+// WinEvent messages so the app stays anchored without polling or stealing focus.
+func pinAppWindowAfterMove() {
+	appWindowPinOnce.Do(func() {
+		go func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			callback := syscall.NewCallback(func(_ uintptr, event uint32, hwnd uintptr, _ int32, _ int32, _ uint32, _ uint32) uintptr {
+				if event != eventSystemMoveSizeEnd || hwnd == 0 {
+					return 0
+				}
+				buf := make([]uint16, 512)
+				length, _, _ := procGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+				if length > 0 && strings.Contains(syscall.UTF16ToString(buf), "Заказ — Вариант") {
+					procShowWindow.Call(hwnd, uintptr(swShowMaximized))
+				}
+				return 0
+			})
+			const wineventOutOfContext = 0
+			hook, _, _ := procSetWinEventHook.Call(eventSystemMoveSizeEnd, eventSystemMoveSizeEnd, 0, callback, 0, 0, wineventOutOfContext)
+			if hook == 0 {
+				return
+			}
+			appWindowMoveHook = hook
+			// MSG is 48 bytes on Windows x64; uintptr-aligned storage is ample
+			// on x86 too, and we only pass it through the Win32 message APIs.
+			var message [8]uintptr
+			for {
+				result, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&message[0])), 0, 0, 0)
+				if int32(result) <= 0 {
+					return
+				}
+				procTranslateMessage.Call(uintptr(unsafe.Pointer(&message[0])))
+				procDispatchMessage.Call(uintptr(unsafe.Pointer(&message[0])))
+			}
+		}()
+	})
 }
 
 func findChromiumAppBinaries() []string {
