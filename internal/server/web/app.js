@@ -3398,7 +3398,7 @@
       get(key, def) { try { const v = Number(localStorage.getItem(key)); return Number.isFinite(v) && v > 0 ? v : def; } catch (_) { return def; } },
       set(key, val) { try { localStorage.setItem(key, String(val)); } catch (_) {} },
     };
-    let dupThreshold = Math.min(100, Math.max(0, scanStore.get('ostatki.dupThreshold.v1', 85)));
+    let dupThreshold = Math.min(100, Math.max(0, scanStore.get('ostatki.dupThreshold.v2', 100)));
     // Б93: процент противоречия: ключ совпал, но названия похожи меньше —
     // вместо «ОК» пара помечается «Противоречие». Выставляется в окне.
     let dupContraPct = Math.min(100, Math.max(0, scanStore.get('ostatki.dupContraPct.v1', 70)));
@@ -3410,6 +3410,7 @@
     let lastStaleShown = [];
     let dupRenderedPairs = [];
     let staleRenderedRows = [];
+    let dupRenderEpoch = 0;
 
     // Б91: галочка «неактуальный» в этих таблицах — та же отметка «+», что в
     // главной таблице (птичка в столбце «+»): подсказка по товару становится
@@ -3519,8 +3520,11 @@
       return pct;
     }
 
-    function findDuplicatePairs(threshold) {
-      // Только товар с продажами за последние 36 месяцев (просьба пользователя).
+    const yieldToUI = () => new Promise(resolve => setTimeout(resolve, 0));
+    function duplicatePairLabel(pr) { return pr.type === 'exact' ? 'ОК' : pr.type === 'contradiction' ? 'Противоречие' : `${pr.nameSim}%`; }
+    function duplicatePairNote(pr) { return pr.type === 'exact' ? pr.kind : pr.type === 'contradiction' ? (pr.reason || pr.kind) : 'название'; }
+
+    async function findDuplicatePairs(threshold, onProgress = () => {}, isCurrent = () => true) {
       const items = (state.report?.items || []).filter(it => salesLast36(it) > 0);
       const byWh = new Map();
       for (const it of items) {
@@ -3528,80 +3532,159 @@
         if (!byWh.has(wh)) byWh.set(wh, []);
         byWh.get(wh).push(it);
       }
+      const candidateGroups = [];
+      let preparationCount = 0;
+      for (const list of byWh.values()) {
+        const addGroups = keyFn => {
+          const map = new Map();
+          for (const it of list) {
+            const key = keyFn(it);
+            if (!key) continue;
+            if (!map.has(key)) map.set(key, []);
+            map.get(key).push(it);
+          }
+          for (const group of map.values()) if (group.length > 1) candidateGroups.push(group);
+        };
+        // Ключевые и полные совпадения названия: нужны также при пороге 100%.
+        addGroups(it => normBarcodeKey(it.barcode));
+        addGroups(it => normSkuKey(it.sku));
+        addGroups(it => normNameStrict(it.name));
+        // Для порога 100% процентные (неполные) совпадения заведомо не выводятся,
+        // поэтому дорогое сравнение по общим фрагментам названий не требуется.
+        if (threshold < 100) {
+          const tokenBuckets = new Map();
+          for (const it of list) {
+            const sig = stockNameSignature(it.name);
+            const keys = new Set();
+            for (const token of sig.tokens) {
+              keys.add(token);
+              if (token.length >= 4) keys.add('~' + token.slice(0, 4));
+            }
+            for (const key of keys) {
+              if (!tokenBuckets.has(key)) tokenBuckets.set(key, []);
+              tokenBuckets.get(key).push(it);
+            }
+            if (++preparationCount % 1500 === 0) {
+              onProgress('Подготовка индексов названий', preparationCount);
+              await yieldToUI();
+              if (!isCurrent()) return null;
+            }
+          }
+          for (const group of tokenBuckets.values()) if (group.length > 1) candidateGroups.push(group);
+        }
+        await yieldToUI();
+        if (!isCurrent()) return null;
+      }
+      const estimated = candidateGroups.reduce((sum, group) => sum + group.length * (group.length - 1) / 2, 0);
+      let tested = 0;
       const pairs = [];
       const seen = new Set();
-      const consider = (a, b) => {
-        if (a === b) return;
-        const key = a.excelRow < b.excelRow ? a.excelRow + '|' + b.excelRow : b.excelRow + '|' + a.excelRow;
-        if (seen.has(key)) return;
-        seen.add(key);
-        const cls = classifyPair(a, b);
-        if (cls.type === 'veto') return; // совпадение 0 — пары в таблице нет
-        if (cls.type === 'percent') {
-          if (cls.nameSim < threshold || cls.nameSim >= 100) return;
-          pairs.push({ a, b, type: 'percent', kind: 'название', nameSim: cls.nameSim });
-          return;
-        }
-        pairs.push({ a, b, type: cls.type, kind: cls.kind, reason: cls.reason || '', nameSim: cls.nameSim ?? nameSimilarityPercent(a.name, b.name) });
-      };
-      for (const list of byWh.values()) {
-        // Кандидаты: общий штрихкод/артикул/название или общие слова названия.
-        const groupBy = (keyFn) => {
-          const m = new Map();
-          for (const it of list) { const k = keyFn(it); if (!k) continue; if (!m.has(k)) m.set(k, []); m.get(k).push(it); }
-          for (const g of m.values()) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) consider(g[i], g[j]);
-        };
-        groupBy(it => normBarcodeKey(it.barcode));
-        groupBy(it => normSkuKey(it.sku));
-        groupBy(it => normNameStrict(it.name));
-        const sigByRow = new Map(list.map(it => [it.excelRow, stockNameSignature(it.name)]));
-        const tokenBuckets = new Map();
-        for (const it of list) {
-          const keys = new Set();
-          for (const tok of sigByRow.get(it.excelRow).tokens) {
-            keys.add(tok);
-            if (tok.length >= 4) keys.add('~' + tok.slice(0, 4)); // общий корень слова
+      for (const group of candidateGroups) {
+        for (let i = 0; i < group.length; i++) {
+          for (let j = i + 1; j < group.length; j++) {
+            const a = group[i], b = group[j];
+            const key = a.excelRow < b.excelRow ? a.excelRow + '|' + b.excelRow : b.excelRow + '|' + a.excelRow;
+            if (!seen.has(key)) {
+              seen.add(key);
+              const cls = classifyPair(a, b);
+              if (cls.type === 'exact' || cls.type === 'contradiction') {
+                pairs.push({ a, b, type: cls.type, kind: cls.kind, reason: cls.reason || '', nameSim: cls.nameSim ?? nameSimilarityPercent(a.name, b.name) });
+              } else if (cls.type === 'percent' && cls.nameSim >= threshold && cls.nameSim < 100) {
+                pairs.push({ a, b, type: 'percent', kind: 'название', nameSim: cls.nameSim });
+              }
+            }
+            tested++;
+            if (tested % 1200 === 0) {
+              onProgress('Сравнение кандидатов', tested, estimated);
+              await yieldToUI();
+              if (!isCurrent()) return null;
+            }
           }
-          for (const k of keys) {
-            if (!tokenBuckets.has(k)) tokenBuckets.set(k, []);
-            tokenBuckets.get(k).push(it);
-          }
-        }
-        for (const g of tokenBuckets.values()) {
-          if (g.length < 2) continue;
-          for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) consider(g[i], g[j]);
         }
       }
-      const typeRank = t => t === 'exact' ? 0 : t === 'contradiction' ? 1 : 2;
-      pairs.sort((x, y) => (typeRank(x.type) - typeRank(y.type)) || ((y.nameSim || 0) - (x.nameSim || 0)) || String(x.a.warehouse).localeCompare(String(y.a.warehouse), 'ru') || String(x.a.name).localeCompare(String(y.a.name), 'ru'));
-      return pairs;
+      const typeRank = type => type === 'exact' ? 0 : type === 'contradiction' ? 1 : 2;
+      const compare = (a,b) => (typeRank(a.type)-typeRank(b.type)) || ((b.nameSim||0)-(a.nameSim||0)) || String(a.a.warehouse).localeCompare(String(b.a.warehouse),'ru') || String(a.a.name).localeCompare(String(b.a.name),'ru');
+      let src=pairs, dst=new Array(pairs.length), comparisons=0;
+      for(let width=1;width<pairs.length;width*=2){
+        for(let left=0;left<pairs.length;left+=width*2){
+          const mid=Math.min(left+width,pairs.length), right=Math.min(left+width*2,pairs.length);
+          let i=left,j=mid,k=left;
+          while(i<mid&&j<right){dst[k++]=compare(src[i],src[j])<=0?src[i++]:src[j++];if(++comparisons%12000===0){onProgress('Сортировка найденных пар',comparisons);await yieldToUI();if(!isCurrent())return null;}}
+          while(i<mid)dst[k++]=src[i++];while(j<right)dst[k++]=src[j++];
+        }
+        [src,dst]=[dst,src];
+        onProgress('Сортировка найденных пар',Math.min(width*2,pairs.length),pairs.length);
+        await yieldToUI();if(!isCurrent())return null;
+      }
+      return src;
     }
 
-    function renderDuplicates() {
+    async function renderDuplicates() {
+      const epoch = ++dupRenderEpoch;
       const box = el('dupResults');
       if (!state.report) { box.innerHTML = '<div class="scan-empty">Сначала загрузите ведомость</div>'; el('dupCount').textContent = ''; return; }
-      const allPairs = findDuplicatePairs(dupThreshold);
-      const pairs = allPairs;
+      lastDupShown = [];
+      dupRenderedPairs = [];
+      box.innerHTML = '<div class="scan-building"><span class="scan-spinner"></span><div><strong>Подготовка поиска дублей…</strong><div class="scan-building-detail">Большая ведомость может обрабатываться несколько секунд. Окно остаётся отзывчивым.</div></div></div>';
+      el('dupCount').textContent = 'Подготовка…';
+      let pairs;
+      try {
+        pairs = await findDuplicatePairs(dupThreshold, (phase, done, total) => {
+          if (epoch !== dupRenderEpoch) return;
+          el('dupCount').textContent = total ? `${phase}: ${fmtInt(done)} из ${fmtInt(total)}` : `${phase}: ${fmtInt(done)}`;
+          const detail = box.querySelector('.scan-building-detail');
+          if (detail) detail.textContent = total ? `Проверено ${fmtInt(done)} из примерно ${fmtInt(total)} кандидатов. Таблица продолжает создаваться.` : `Проверено кандидатов: ${fmtInt(done)}. Таблица продолжает создаваться.`;
+        }, () => epoch === dupRenderEpoch);
+      } catch (err) {
+        if (epoch === dupRenderEpoch) { box.innerHTML = `<div class="scan-empty">Не удалось построить таблицу: ${esc(err.message || err)}</div>`; el('dupCount').textContent = 'Ошибка поиска'; }
+        return;
+      }
+      if (epoch !== dupRenderEpoch || pairs === null) return;
       dupRenderedPairs = pairs;
-      el('dupCount').textContent = pairs.length ? `Найдено пар: ${pairs.length}` : 'Пар не найдено';
-      if (!pairs.length) { box.innerHTML = '<div class="scan-empty">Задвоенного товара не найдено. Попробуйте снизить порог совпадения.</div>'; lastDupShown = []; return; }
+      if (!pairs.length) { box.innerHTML = '<div class="scan-empty">Задвоенного товара не найдено. Попробуйте снизить порог совпадения.</div>'; el('dupCount').textContent = 'Пар не найдено'; return; }
+
       const filters = ['pair','warehouse','sku','barcode','name','stock','sales','price','retail','rating','match','note'];
-      const filterCell = (key, label) => `<th class="scan-filter-cell"><input type="search" data-scan-filter="${key}" aria-label="Фильтр: ${label}" placeholder="Фильтр…" value="${esc(dupTableFilters[key] || '')}" /></th>`;
-      const matchLabel = pr => pr.type === 'exact' ? 'ОК' : pr.type === 'contradiction' ? 'Противоречие' : `${pr.nameSim}%`;
-      const reasonLabel = pr => pr.type === 'exact' ? pr.kind : pr.type === 'contradiction' ? (pr.reason || pr.kind) : 'название';
-      const rowHtml = (it, pairNo, pr, alt, first) => {
-        const vals = {pair:pairNo,warehouse:it.warehouse||'',sku:it.sku||'',barcode:it.barcode||'',name:it.name||'',stock:fmtStock(it.closingStock),sales:fmtInt(salesLast36(it)),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),rating:Number(it.salesSegment)||0,match:matchLabel(pr),note:reasonLabel(pr)};
-        const attrs = Object.entries(vals).map(([k,v]) => `data-f-${k}="${esc(v)}"`).join(' ');
-        return `<tr data-scan-pair="${pairNo}" ${attrs} class="${alt ? 'scan-pair-alt' : ''}${first ? ' scan-pair-first' : ''}">${scanMarkCell(it)}${first ? `<td rowspan="2">${pairNo}</td>` : ''}<td>${esc(it.warehouse || '')}</td><td>${esc(it.sku || '')}</td><td>${esc(it.barcode || '')}</td><td>${esc(it.name || '')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(salesLast36(it))}</td><td class="num">${fmtMoney(it.purchasePrice)}</td><td class="num">${fmtRetail(it)}</td><td class="num"><span class="seg-pill seg-${Math.min(5,Math.max(0,Number(it.salesSegment)||0))}">${Math.min(5,Math.max(0,Number(it.salesSegment)||0))}</span></td>${first ? `<td rowspan="2"><span class="${pr.type === 'exact' ? 'match-ok' : pr.type === 'contradiction' ? 'match-contra' : 'match-pct'}">${esc(matchLabel(pr))}</span></td><td rowspan="2" class="scan-note">${esc(reasonLabel(pr))}</td>` : ''}</tr>`;
+      const labels = ['Пара','Склад','Артикул','Штрихкод','Наименование','Остаток','Продажи 36 мес','Цена','Розничная цена','Рейтинг','Совпадение','Примечание'];
+      const filterCell = (key, label) => `<th class="scan-filter-cell"><input type="search" data-scan-filter="${key}" aria-label="Фильтр: ${label}" placeholder="Фильтр…" value="${esc(dupTableFilters[key] || '')}" disabled /></th>`;
+      const header = ['<table class="scan-table"><thead><tr><th class="scan-mark" title="Отметка «+»">Неакт.</th><th>Пара</th><th>Склад</th><th>Артикул</th><th>Штрихкод</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 36 мес</th><th class="num">Цена</th><th class="num">Розничная цена</th><th>Рейтинг</th><th>Совпадение</th><th>Примечание</th></tr><tr class="scan-filter-row"><th></th>', ...filters.map((key,i)=>filterCell(key,labels[i])), '</tr></thead><tbody></tbody></table><div class="scan-render-progress" role="status">Подготовка строк…</div>'].join('');
+      box.innerHTML = header;
+      const tbody = box.querySelector('tbody');
+      const status = box.querySelector('.scan-render-progress');
+      const renderPair = (pr, i) => {
+        const no=i+1, match=duplicatePairLabel(pr), note=duplicatePairNote(pr);
+        const rowHtml = (it, first) => {
+          const rating=Math.min(5,Math.max(0,Number(it.salesSegment)||0));
+          const vals={pair:no,warehouse:it.warehouse||'',sku:it.sku||'',barcode:it.barcode||'',name:it.name||'',stock:fmtStock(it.closingStock),sales:fmtInt(salesLast36(it)),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),rating,match,note};
+          const attrs=Object.entries(vals).map(([k,v])=>`data-f-${k}="${esc(v)}"`).join(' ');
+          return `<tr data-scan-pair="${no}" ${attrs} class="${i%2===1?'scan-pair-alt':''}${first?' scan-pair-first':''}">${scanMarkCell(it)}${first?`<td rowspan="2">${no}</td>`:''}<td>${esc(it.warehouse||'')}</td><td>${esc(it.sku||'')}</td><td>${esc(it.barcode||'')}</td><td>${esc(it.name||'')}</td><td class="num">${fmtStock(it.closingStock)}</td><td class="num">${fmtInt(salesLast36(it))}</td><td class="num">${fmtMoney(it.purchasePrice)}</td><td class="num">${fmtRetail(it)}</td><td class="num"><span class="seg-pill seg-${rating}">${rating}</span></td>${first?`<td rowspan="2"><span class="${pr.type==='exact'?'match-ok':pr.type==='contradiction'?'match-contra':'match-pct'}">${esc(match)}</span></td><td rowspan="2" class="scan-note">${esc(note)}</td>`:''}</tr>`;
+        };
+        return rowHtml(pr.a,true)+rowHtml(pr.b,false);
       };
-      const parts = ['<table class="scan-table"><thead><tr><th class="scan-mark" title="Отметка «+»">Неакт.</th><th>Пара</th><th>Склад</th><th>Артикул</th><th>Штрихкод</th><th>Наименование</th><th class="num">Остаток</th><th class="num">Продажи 36 мес</th><th class="num">Цена</th><th class="num">Розничная цена</th><th>Рейтинг</th><th>Совпадение</th><th>Примечание</th></tr><tr class="scan-filter-row"><th></th>'];
-      for (const [i,key] of filters.entries()) parts.push(filterCell(key, ['Пара','Склад','Артикул','Штрихкод','Наименование','Остаток','Продажи 36 мес','Цена','Розничная цена','Рейтинг','Совпадение','Примечание'][i]));
-      parts.push('</tr></thead><tbody>');
-      pairs.forEach((pr, i) => { const no=i+1; parts.push(rowHtml(pr.a,no,pr,i%2===1,true)); parts.push(rowHtml(pr.b,no,pr,i%2===1,false)); });
-      parts.push('</tbody></table>'); box.innerHTML = parts.join('');
-      applyScanTableFilters(box, dupTableFilters, true);
-      lastDupShown = pairs.filter((_,i) => { const row=box.querySelector(`tbody tr[data-scan-pair="${i+1}"]`); return row && row.style.display !== 'none'; });
-      el('dupCount').textContent = `Найдено пар: ${lastDupShown.length}`;
+      const batchSize=40;
+      for (let start=0; start<pairs.length; start+=batchSize) {
+        if (epoch !== dupRenderEpoch) return;
+        const stop=Math.min(pairs.length,start+batchSize);
+        const html=[];
+        for(let i=start;i<stop;i++) html.push(renderPair(pairs[i],i));
+        tbody.insertAdjacentHTML('beforeend',html.join(''));
+        if(status) status.textContent=`Создание таблицы: ${fmtInt(stop)} из ${fmtInt(pairs.length)} пар`;
+        if (stop < pairs.length) await yieldToUI();
+      }
+      if (epoch !== dupRenderEpoch) return;
+      status?.remove();
+      box.querySelectorAll('[data-scan-filter]').forEach(input=>input.disabled=false);
+      applyScanTableFilters(box,dupTableFilters,true);
+      lastDupShown = getFilteredDuplicatePairs(pairs);
+      el('dupCount').textContent=`Найдено пар: ${lastDupShown.length}${lastDupShown.length<pairs.length?` из ${pairs.length}`:''}`;
+    }
+
+    function getFilteredDuplicatePairs(pairs) {
+      const active=Object.entries(dupTableFilters).filter(([,v])=>String(v||'').trim()).map(([key,value])=>[key,String(value).trim().toLocaleLowerCase('ru')]);
+      if(!active.length)return pairs;
+      return pairs.filter((pr,index)=>[pr.a,pr.b].some(it=>{
+        const values={pair:index+1,warehouse:it.warehouse||'',sku:it.sku||'',barcode:it.barcode||'',name:it.name||'',stock:fmtStock(it.closingStock),sales:fmtInt(salesLast36(it)),price:fmtMoney(it.purchasePrice),retail:fmtRetail(it),rating:Number(it.salesSegment)||0,match:duplicatePairLabel(pr),note:duplicatePairNote(pr)};
+        return active.every(([key,value])=>String(values[key]??'').toLocaleLowerCase('ru').includes(value));
+      }));
     }
 
     function findStaleProducts(monthsX) {
@@ -3661,9 +3744,9 @@
     function readDupThreshold() {
       const raw = String(el('dupThreshold').value).trim().replace(',', '.');
       const v = raw === '' ? 85 : Math.round(Number(raw));
-      dupThreshold = Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 85;
+      dupThreshold = Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 100;
       el('dupThreshold').value = String(dupThreshold);
-      scanStore.set('ostatki.dupThreshold.v1', dupThreshold);
+      scanStore.set('ostatki.dupThreshold.v2', dupThreshold);
     }
     function readStaleMonths() {
       const v = Math.round(Number(String(el('staleMonths').value).replace(',', '.')) || 0);
@@ -3689,8 +3772,8 @@
       const input=e.target.closest('[data-scan-filter]'); if(!input)return;
       dupTableFilters[input.dataset.scanFilter]=input.value;
       const box=el('dupResults'); applyScanTableFilters(box,dupTableFilters,true);
-      lastDupShown=dupRenderedPairs.filter((_,i)=>{const row=box.querySelector('tbody tr[data-scan-pair="'+(i+1)+'"]');return row&&row.style.display!=='none';});
-      el('dupCount').textContent=`Найдено пар: ${lastDupShown.length}`;
+      lastDupShown=getFilteredDuplicatePairs(dupRenderedPairs);
+      el('dupCount').textContent=`Найдено пар: ${lastDupShown.length}${lastDupShown.length<dupRenderedPairs.length?` из ${dupRenderedPairs.length}`:''}`;
     });
     el('staleResults')?.addEventListener('input', e => {
       const input=e.target.closest('[data-scan-filter]'); if(!input)return;
@@ -3704,30 +3787,31 @@
       el('dupThreshold').value = String(dupThreshold);
       if (el('dupContraPct')) el('dupContraPct').value = String(dupContraPct);
       el('dupModal').classList.remove('hidden');
-      renderDuplicates();
+      renderDuplicates().catch(err => showToast(`Не удалось построить таблицу дублей: ${err.message}`));
     });
     // Б93: процент противоречия выставляется в окне — таблица сразу переписывается.
     el('dupContraPct')?.addEventListener('input', () => {
       const v = Math.round(Number(String(el('dupContraPct').value).replace(',', '.')));
       if (Number.isFinite(v) && v >= 0 && v <= 100) { dupContraPct = v; scanStore.set('ostatki.dupContraPct.v1', v); }
-      renderDuplicates();
+      renderDuplicates().catch(err => showToast(`Не удалось построить таблицу дублей: ${err.message}`));
     });
     el('dupContraPct')?.addEventListener('change', () => {
       const v = Math.round(Number(String(el('dupContraPct').value).replace(',', '.')) || 0);
       dupContraPct = Math.min(100, Math.max(0, Number.isFinite(v) ? v : 70));
       el('dupContraPct').value = String(dupContraPct);
       scanStore.set('ostatki.dupContraPct.v1', dupContraPct);
-      renderDuplicates();
+      renderDuplicates().catch(err => showToast(`Не удалось построить таблицу дублей: ${err.message}`));
     });
     // Б91: кнопки «Найти заново» нет — таблица переписывается сразу при вводе.
     el('dupThreshold')?.addEventListener('input', () => {
       const v = Math.round(Number(String(el('dupThreshold').value).replace(',', '.')));
-      if (Number.isFinite(v) && v >= 0 && v <= 100) { dupThreshold = v; scanStore.set('ostatki.dupThreshold.v1', v); }
+      if (Number.isFinite(v) && v >= 0 && v <= 100) { dupThreshold = v; scanStore.set('ostatki.dupThreshold.v2', v); }
       renderDuplicates();
     });
-    el('dupThreshold')?.addEventListener('change', () => { readDupThreshold(); renderDuplicates(); });
-    el('btnCloseDup')?.addEventListener('click', () => el('dupModal').classList.add('hidden'));
-    el('btnDupOk')?.addEventListener('click', () => el('dupModal').classList.add('hidden'));
+    el('dupThreshold')?.addEventListener('change', () => { readDupThreshold(); renderDuplicates().catch(err => showToast(`Не удалось построить таблицу дублей: ${err.message}`)); });
+    const closeDuplicateModal = () => { dupRenderEpoch++; el('dupModal').classList.add('hidden'); };
+    el('btnCloseDup')?.addEventListener('click', closeDuplicateModal);
+    el('btnDupOk')?.addEventListener('click', closeDuplicateModal);
     el('btnStaleProducts')?.addEventListener('click', async () => {
       if (!state.report) { showToast('Сначала загрузите ведомость'); return; }
       el('staleMonths').value = String(staleMonthsSetting);

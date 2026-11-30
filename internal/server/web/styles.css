@@ -3133,3 +3133,10 @@ input[type="number"]:focus-visible { outline: none; box-shadow: none; }
 .scan-filter-cell input { width: 100%; min-width: 54px; max-width: 150px; box-sizing: border-box; padding: 3px 5px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface, #fff); color: var(--text); font: inherit; font-size: 10px; }
 .scan-table .scan-filter-cell input:focus { outline: 2px solid var(--accent, #8a6b39); outline-offset: -1px; }
 .scan-note { min-width: 150px; max-width: 260px; white-space: normal; }
+
+/* Б95: поиск дублей отдаёт управление UI между блоками работы, показывая живой прогресс. */
+.scan-building { display:flex; align-items:center; gap:12px; padding:22px 18px; color:var(--text); }
+.scan-building-detail { margin-top:4px; color:var(--text-muted); font-size:12px; }
+.scan-spinner { flex:0 0 20px; width:20px; height:20px; border:3px solid var(--border-strong,#ddd); border-top-color:var(--accent,#8a6b39); border-radius:50%; animation:scan-spin .8s linear infinite; }
+@keyframes scan-spin { to { transform:rotate(360deg); } }
+.scan-render-progress { position:sticky; bottom:0; padding:7px 10px; background:var(--surface-2,#f3efe8); border-top:1px solid var(--border-strong); color:var(--text-muted); font-size:11px; }
