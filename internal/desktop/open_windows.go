@@ -136,8 +136,6 @@ func OpenAppWindow(url string) error {
 			bin,
 			"--app="+url,
 			"--start-maximized",
-			"--window-position=0,0",
-			fmt.Sprintf("--window-size=%d,%d", screenW, screenH),
 			"--user-data-dir="+profileDir,
 			"--no-first-run",
 			"--no-default-browser-check",

@@ -2168,6 +2168,84 @@
     return v === undefined ? -1 : v;
   }
 
+  function selectedSupplierForOrderJump() {
+    const active = (el('fltSupplier')?.value || '').trim();
+    if (active) return normalizeSupName(active);
+    const supplierFilter = state.colFilters?.supplier;
+    if (Array.isArray(supplierFilter) && supplierFilter.length === 1) return normalizeSupName(supplierFilter[0]);
+    const selectedRow = state.rowMap.get(Number(state.selectedExcelRow));
+    return selectedRow?.supplier ? normalizeSupName(selectedRow.supplier) : '';
+  }
+
+  function jumpToLastFilledOrderForSelectedSupplier() {
+    const supplier = selectedSupplierForOrderJump();
+    if (!supplier) {
+      showToast('Выберите поставщика, чтобы перейти к последней строке его заказа');
+      return null;
+    }
+    let target = null, targetIndex = -1;
+    for (let i = 0; i < state.filteredItems.length; i++) {
+      const item = state.filteredItems[i];
+      if (normalizeSupName(item.supplier) === supplier && Number(item.finalOrderQty) > 0) {
+        target = item;
+        targetIndex = i;
+      }
+    }
+    if (!target) {
+      showToast('У выбранного поставщика нет заполненных строк заказа в текущем списке');
+      return null;
+    }
+    const container = el('tableScrollContainer');
+    const headerHeight = el('itemsTable')?.querySelector('thead')?.getBoundingClientRect().height || 0;
+    const rowTop = headerHeight + targetIndex * VIRTUAL_ROW_HEIGHT;
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    container.scrollTop = Math.max(0, Math.min(maxScroll, Math.round(rowTop - container.clientHeight + VIRTUAL_ROW_HEIGHT * 3)));
+    state.selectedExcelRow = target.excelRow;
+    if (state.filteredItems.length > VIRTUAL_THRESHOLD) renderTableBodyWindow(true);
+    const markTarget = () => {
+      const body = el('tableBody');
+      body.querySelectorAll('tr.selected-row').forEach(row => row.classList.remove('selected-row'));
+      body.querySelector(`tr[data-row="${target.excelRow}"]`)?.classList.add('selected-row');
+      const row = body.querySelector(`tr[data-row="${target.excelRow}"]`);
+      if (row && container.clientHeight) {
+        const containerRect = container.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        const absoluteTop = container.scrollTop + rowRect.top - containerRect.top - container.clientTop;
+        const desired = Math.max(0, Math.min(maxScroll, Math.round(absoluteTop - container.clientHeight + VIRTUAL_ROW_HEIGHT * 3)));
+        if (Math.abs(desired - container.scrollTop) > 2) {
+          container.scrollTop = desired;
+          if (state.filteredItems.length > VIRTUAL_THRESHOLD) renderTableBodyWindow(true);
+        }
+      }
+    };
+    markTarget();
+    requestAnimationFrame(markTarget);
+    showToast(`Переход к последней строке заказа: ${target.name || target.sku}`);
+    return target;
+  }
+
+  function isScrollbarThumbPoint(event, container) {
+    const rect = container.getBoundingClientRect();
+    const gutter = container.offsetWidth - container.clientWidth;
+    const maxScroll = container.scrollHeight - container.clientHeight;
+    if (gutter <= 0 || maxScroll <= 0 || event.clientX < rect.right - gutter) return false;
+    const trackHeight = container.clientHeight;
+    const thumbHeight = Math.max(18, trackHeight * trackHeight / container.scrollHeight);
+    const thumbTravel = Math.max(0, trackHeight - thumbHeight);
+    const thumbTop = maxScroll > 0 ? thumbTravel * container.scrollTop / maxScroll : 0;
+    const y = event.clientY - rect.top - container.clientTop;
+    return y >= thumbTop && y <= thumbTop + thumbHeight;
+  }
+
+  function onTableScrollbarDoubleClick(event) {
+    const container = el('tableScrollContainer');
+    if (!isScrollbarThumbPoint(event, container)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    jumpToLastFilledOrderForSelectedSupplier();
+    return true;
+  }
+
   function renderTableBodyWindow(force = true) {
     const tbody = el('tableBody');
     const slice = state.filteredItems;
@@ -4374,6 +4452,7 @@
       }
       showOrderHint(cell);
     });
+    el('tableScrollContainer').addEventListener('dblclick', onTableScrollbarDoubleClick);
     el('tableScrollContainer').addEventListener('scroll', () => {
       // Прокрутка от клавиатурной навигации не гасит подсказку текущей строки.
       const ae = document.activeElement;
