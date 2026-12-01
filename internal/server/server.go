@@ -29,7 +29,7 @@ var embeddedWeb embed.FS
 
 // uiTheme — дизайн интерфейса, вшитый в сборку. Батч-48/52: дизайн
 // вшивается в сборку при отдаче index.html; с батча-52 вариант один —
-// «Острова+» (макет №6, релиз variant-7.46; индекс релиза растёт с каждой публикацией). Значение переопределяется:
+// «Острова+» (макет №6, релиз variant-7.47; индекс релиза растёт с каждой публикацией). Значение переопределяется:
 //   -ldflags "-H=windowsgui -X internal/server.uiTheme=islands"
 // Доступное значение: islands (warm — только fallback-токены :root).
 var uiTheme = "warm"
@@ -56,6 +56,8 @@ type AppServer struct {
 	params                  model.ForecastParams
 	overrides               map[int]int
 	supplierOriginals       map[int]string
+	nameOverrides           map[int]string
+	nameOriginals           map[int]string
 	selectedSuppliers       map[string]bool
 	supplierSelectionActive bool
 	sourceFileName          string
@@ -90,6 +92,8 @@ type stateEnvelope struct {
 	LastSavedAt             string                   `json:"lastSavedAt,omitempty"`
 	Overrides               map[int]int              `json:"overrides,omitempty"`
 	SupplierOriginals       map[int]string           `json:"supplierOriginals,omitempty"`
+	NameOverrides           map[int]string           `json:"nameOverrides,omitempty"`
+	NameOriginals           map[int]string           `json:"nameOriginals,omitempty"`
 	SupplierSelectionActive bool                     `json:"supplierSelectionActive"`
 	SelectedSuppliers       []string                 `json:"selectedSuppliers,omitempty"`
 	UIState                 model.SavedUIState       `json:"uiState"`
@@ -134,6 +138,8 @@ func (s *AppServer) buildStateEnvelopeLocked() stateEnvelope {
 		LastSavedAt:             s.lastSavedAt,
 		Overrides:               overridesCopy,
 		SupplierOriginals:       s.supplierOriginalsCopyLocked(),
+		NameOverrides:           s.nameOverridesCopyLocked(),
+		NameOriginals:           s.nameOriginalsCopyLocked(),
 		SupplierSelectionActive: s.supplierSelectionActive,
 		SelectedSuppliers:       s.sortedSelectedSuppliersLocked(),
 		UIState:                 s.uiState,
@@ -173,6 +179,8 @@ func (s *AppServer) LoadWorkbookFromPath(filePath string) error {
 	s.rawXLSX = raw
 	s.overrides = make(map[int]int)
 	s.supplierOriginals = make(map[int]string)
+	s.nameOverrides = make(map[int]string)
+	s.nameOriginals = make(map[int]string)
 	s.selectedSuppliers = make(map[string]bool)
 	s.supplierSelectionActive = false
 	s.uiState = defaultSavedUIState()
@@ -215,6 +223,8 @@ func (s *AppServer) LoadWorkbookFromBytes(raw []byte, fileName string) error {
 	s.rawXLSX = raw
 	s.overrides = make(map[int]int)
 	s.supplierOriginals = make(map[int]string)
+	s.nameOverrides = make(map[int]string)
+	s.nameOriginals = make(map[int]string)
 	s.selectedSuppliers = make(map[string]bool)
 	s.supplierSelectionActive = false
 	s.uiState = defaultSavedUIState()
@@ -239,6 +249,8 @@ func (s *AppServer) ClearDatabase() {
 	s.rawXLSX = nil
 	s.overrides = make(map[int]int)
 	s.supplierOriginals = make(map[int]string)
+	s.nameOverrides = make(map[int]string)
+	s.nameOriginals = make(map[int]string)
 	s.selectedSuppliers = make(map[string]bool)
 	s.supplierSelectionActive = false
 	s.uiState = defaultSavedUIState()
@@ -372,6 +384,7 @@ func (s *AppServer) Handler() http.Handler {
 	mux.HandleFunc("/api/orders/send-mail", s.handleSendSupplierOrderMail)
 	mux.HandleFunc("/api/orders/sent-marks", s.handleOrderSentMarks)
 	mux.HandleFunc("/api/supplier-override", s.handleSupplierOverride)
+	mux.HandleFunc("/api/name-override", s.handleNameOverride)
 	mux.HandleFunc("/api/selected-suppliers", s.handleSelectedSuppliers)
 	mux.HandleFunc("/api/upload", s.handleUpload)
 	mux.HandleFunc("/api/import/order", s.handleImportOrder)
@@ -680,6 +693,17 @@ func (s *AppServer) handleSaveInPlace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "ошибка формирования XLSX: "+err.Error())
 		return
 	}
+	var savedSnapshot *model.SavedDatabaseSnapshot
+	if s.savedDBName != "" {
+		now := time.Now()
+		whLabel := resolveWarehouseLabel(s.wb, s.uiState)
+		savedSnapshot = s.savedDatabaseSnapshotLocked(s.savedDBName, whLabel, now)
+		outBytes, err = xlsx.BuildSavedDatabaseXLSX(outBytes, s.wb.HeaderRow, s.wb.OrderCol, s.params.ColumnHeader, orders, s.params.WriteZeroValues, savedSnapshot)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "ошибка обновления сохранённого состояния XLSX: "+err.Error())
+			return
+		}
+	}
 
 	tmpPath := s.wb.FilePath + ".tmp"
 	if err := os.WriteFile(tmpPath, outBytes, 0o644); err != nil {
@@ -694,6 +718,7 @@ func (s *AppServer) handleSaveInPlace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.rawXLSX = outBytes
+	if savedSnapshot != nil { s.lastSavedAt = savedSnapshot.SavedAt }
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"saved":     true,
@@ -711,6 +736,11 @@ func (s *AppServer) handleExportFilledXLSX(w http.ResponseWriter, r *http.Reques
 	raw := s.rawXLSX
 	rep := s.reportForExportLocked()
 	params := s.params
+	var savedSnapshot *model.SavedDatabaseSnapshot
+	if s.savedDBName != "" {
+		now := time.Now()
+		savedSnapshot = s.savedDatabaseSnapshotLocked(s.savedDBName, resolveWarehouseLabel(s.wb, s.uiState), now)
+	}
 	s.mu.RUnlock()
 
 	if wb == nil || rep == nil || len(raw) == 0 {
@@ -730,6 +760,10 @@ func (s *AppServer) handleExportFilledXLSX(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "ошибка генерации файла: "+err.Error())
 		return
+	}
+	if savedSnapshot != nil {
+		outBytes, err = xlsx.BuildSavedDatabaseXLSX(outBytes, wb.HeaderRow, wb.OrderCol, params.ColumnHeader, orders, params.WriteZeroValues, savedSnapshot)
+		if err != nil { writeError(w, http.StatusInternalServerError, "ошибка обновления сохранённого состояния XLSX: "+err.Error()); return }
 	}
 
 	base := strings.TrimSuffix(filepath.Base(wb.FileName), filepath.Ext(wb.FileName))

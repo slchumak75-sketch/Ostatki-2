@@ -20,6 +20,8 @@ type actionHistorySnapshot struct {
 	Suppliers       []string                     `json:"suppliers"`
 	SelectionActive bool                         `json:"selectionActive"`
 	SupplierSubs    map[int]supplierSubstitution `json:"supplierSubs,omitempty"`
+	NameOverrides   map[int]string                `json:"nameOverrides,omitempty"`
+	NameOriginals   map[int]string                `json:"nameOriginals,omitempty"`
 }
 
 // History restores working data only, never the frozen reference or workbook.
@@ -49,7 +51,7 @@ func (s *AppServer) handleActionHistory(w http.ResponseWriter, r *http.Request) 
 				subs[row] = supplierSubstitution{Original: original, Current: s.wb.Items[idx].Supplier}
 			}
 		}
-		writeJSON(w, 200, actionHistorySnapshot{WorkbookID: s.historyWorkbookID.Load(), Params: s.params, Overrides: s.overrides, Properties: props, Suppliers: s.sortedSelectedSuppliersLocked(), SelectionActive: s.supplierSelectionActive, SupplierSubs: subs})
+		writeJSON(w, 200, actionHistorySnapshot{WorkbookID: s.historyWorkbookID.Load(), Params: s.params, Overrides: s.overrides, Properties: props, Suppliers: s.sortedSelectedSuppliersLocked(), SelectionActive: s.supplierSelectionActive, SupplierSubs: subs, NameOverrides: s.nameOverridesCopyLocked(), NameOriginals: s.nameOriginalsCopyLocked()})
 		return
 	}
 	if snap.WorkbookID != s.historyWorkbookID.Load() {
@@ -76,7 +78,10 @@ func (s *AppServer) handleActionHistory(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	for row := range snap.NameOverrides { if !valid[row] { writeError(w, 400, "неверная строка названия номенклатуры"); return } }
+	for row := range snap.NameOriginals { if !valid[row] { writeError(w, 400, "неверная исходная строка номенклатуры"); return } }
 	oldProps, oldRecords, oldReport := s.properties, s.nomenclature, s.report
+	oldNameOverrides, oldNameOriginals := s.nameOverridesCopyLocked(), s.nameOriginalsCopyLocked()
 	oldSubs := make(map[int]supplierSubstitution, len(s.supplierOriginals))
 	for row, original := range s.supplierOriginals {
 		if idx := s.indexOfExcelRowLocked(row); idx >= 0 {
@@ -89,6 +94,11 @@ func (s *AppServer) handleActionHistory(w http.ResponseWriter, r *http.Request) 
 			writeError(w, 400, "неверная строка подмены поставщика")
 			return
 		}
+	}
+	if err := s.applyNameOverridesLocked(snap.NameOverrides, snap.NameOriginals); err != nil {
+		if len(oldSubs) > 0 || len(s.supplierOriginals) > 0 { s.applySupplierSubstitutionsLocked(oldSubs) }
+		writeError(w, 500, "не удалось восстановить название номенклатуры: "+err.Error())
+		return
 	}
 	records := make(map[string]model.NomenclatureRecord, len(s.nomenclature))
 	for key, value := range s.nomenclature {
@@ -113,6 +123,7 @@ func (s *AppServer) handleActionHistory(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		s.properties = oldProps
 		s.nomenclature = oldRecords
+		_ = s.applyNameOverridesLocked(oldNameOverrides, oldNameOriginals)
 		s.report = oldReport
 		if len(oldSubs) > 0 || len(s.supplierOriginals) > 0 {
 			s.applySupplierSubstitutionsLocked(oldSubs)

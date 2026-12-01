@@ -176,35 +176,13 @@ func (s *AppServer) saveDatabaseCoreLocked() (savedDatabaseResult, error) {
 	now := time.Now()
 	whLabel := resolveWarehouseLabel(s.wb, s.uiState)
 	fileName := xlsx.FormatSavedDatabaseFilename(whLabel, now)
+	snap := s.savedDatabaseSnapshotLocked(fileName, whLabel, now)
 	saveDir := s.resolveSaveDirLocked()
 	if err := os.MkdirAll(saveDir, 0o755); err != nil {
 		return savedDatabaseResult{}, fmt.Errorf("не удалось подготовить каталог сохранения: %w", err)
 	}
 	targetPath := filepath.Join(saveDir, fileName)
 
-	overridesCopy := make(map[int]int, len(s.overrides))
-	for k, v := range s.overrides {
-		overridesCopy[k] = v
-	}
-	suppliersSlice := s.sortedSelectedSuppliersLocked()
-
-	sourceName := s.sourceFileName
-	if sourceName == "" {
-		sourceName = s.wb.FileName
-	}
-
-	snap := &model.SavedDatabaseSnapshot{
-		Version:                 1,
-		SavedAt:                 now.Format("02.01.2006 15:04:05"),
-		SavedFileName:           fileName,
-		SourceFileName:          sourceName,
-		WarehouseLabel:          whLabel,
-		Params:                  s.params,
-		Overrides:               overridesCopy,
-		SupplierSelectionActive: s.supplierSelectionActive,
-		SelectedSuppliers:       suppliersSlice,
-		UI:                      s.uiState,
-	}
 
 	exportRep := s.reportForExportLocked()
 	orders := forecast.ExtractOrdersMap(exportRep)
@@ -263,6 +241,27 @@ func (s *AppServer) saveDatabaseCoreLocked() (savedDatabaseResult, error) {
 	s.lastSavedAt = snap.SavedAt
 	s.dirtySinceSave = false
 	return savedDatabaseResult{FileName: fileName, FilePath: targetPath, SavedAt: snap.SavedAt, WarehouseLabel: whLabel}, nil
+}
+
+func (s *AppServer) savedDatabaseSnapshotLocked(fileName, warehouseLabel string, now time.Time) *model.SavedDatabaseSnapshot {
+	overrides := make(map[int]int, len(s.overrides))
+	for row, qty := range s.overrides { overrides[row] = qty }
+	sourceName := s.sourceFileName
+	if sourceName == "" && s.wb != nil { sourceName = s.wb.FileName }
+	return &model.SavedDatabaseSnapshot{
+		Version: 1,
+		SavedAt: now.Format("02.01.2006 15:04:05"),
+		SavedFileName: fileName,
+		SourceFileName: sourceName,
+		WarehouseLabel: warehouseLabel,
+		Params: s.params,
+		Overrides: overrides,
+		NameOverrides: s.nameOverridesCopyLocked(),
+		NameOriginals: s.nameOriginalsCopyLocked(),
+		SupplierSelectionActive: s.supplierSelectionActive,
+		SelectedSuppliers: s.sortedSelectedSuppliersLocked(),
+		UI: s.uiState,
+	}
 }
 
 func (s *AppServer) handleListSavedDatabases(w http.ResponseWriter, r *http.Request) {
@@ -427,6 +426,8 @@ func (s *AppServer) restoreSavedDatabaseBytes(raw []byte, displayName string, di
 
 	params := model.DefaultParams()
 	overrides := make(map[int]int)
+	nameOverrides := make(map[int]string)
+	nameOriginals := make(map[int]string)
 	selSuppliers := make(map[string]bool)
 	selActive := false
 	ui := defaultSavedUIState()
@@ -439,6 +440,15 @@ func (s *AppServer) restoreSavedDatabaseBytes(raw []byte, displayName string, di
 			for k, v := range snap.Overrides {
 				overrides[k] = v
 			}
+		}
+		for row, name := range snap.NameOverrides {
+			if idx := findWorkbookItemIndex(wb, row); idx >= 0 {
+				wb.Items[idx].Name = name
+				nameOverrides[row] = name
+			}
+		}
+		for row, name := range snap.NameOriginals {
+			if findWorkbookItemIndex(wb, row) >= 0 { nameOriginals[row] = name }
 		}
 		selActive = snap.SupplierSelectionActive
 		for _, sup := range snap.SelectedSuppliers {
@@ -465,6 +475,13 @@ func (s *AppServer) restoreSavedDatabaseBytes(raw []byte, displayName string, di
 		}
 	}
 
+	if len(nameOverrides) > 0 {
+		nameCol := wb.NameCol
+		if nameCol <= 0 { nameCol = 4 }
+		updated, err := xlsx.WriteTextColumnLossless(raw, nameCol, nameOverrides)
+		if err != nil { return fmt.Errorf("не удалось восстановить названия номенклатуры: %w", err) }
+		raw = updated
+	}
 	rep := forecast.CalculateExplicit(wb, params, overrides, s.orderExclusions(wb))
 
 	s.mu.Lock()
@@ -477,6 +494,8 @@ func (s *AppServer) restoreSavedDatabaseBytes(raw []byte, displayName string, di
 	s.rawXLSX = raw
 	s.params = params
 	s.overrides = overrides
+	s.nameOverrides = nameOverrides
+	s.nameOriginals = nameOriginals
 	s.selectedSuppliers = selSuppliers
 	s.supplierSelectionActive = selActive
 	s.uiState = ui
@@ -487,6 +506,12 @@ func (s *AppServer) restoreSavedDatabaseBytes(raw []byte, displayName string, di
 	s.report = rep
 	s.dirtySinceSave = false
 	return nil
+}
+
+func findWorkbookItemIndex(wb *model.WorkbookData, excelRow int) int {
+	if wb == nil { return -1 }
+	for i := range wb.Items { if wb.Items[i].ExcelRow == excelRow { return i } }
+	return -1
 }
 
 func defaultSavedUIState() model.SavedUIState {
