@@ -20,20 +20,20 @@ const tick=()=>new Promise(r=>setTimeout(r,30));
  const referenceInput=d.getElementById('etalonFileInput');Object.defineProperty(referenceInput,'files',{configurable:true,value:[new w.File(['ref'],'Эталон.xlsx')]});referenceInput.dispatchEvent(new w.Event('change'));await tick();
 for(const id of ['btnSales12','btnRelevant'])d.getElementById(id).click(); // Б59: один клик
  assert.equal(d.querySelectorAll('#tableBody tr[data-row]').length,2,'Default excludes products without 12-month sales');
- const nameCell=d.querySelector('[data-edit-name="8"]');
- assert.equal(nameCell?.getAttribute('contenteditable'),'true','nomenclature is editable directly in the statement');
- nameCell.dispatchEvent(new w.FocusEvent('focusin',{bubbles:true}));
- const pasteRange=d.createRange();pasteRange.selectNodeContents(nameCell);
- const selection=w.getSelection();selection.removeAllRanges();selection.addRange(pasteRange);
- const pasteEvent=new w.Event('paste',{bubbles:true,cancelable:true});
- Object.defineProperty(pasteEvent,'clipboardData',{value:{getData:()=> 'Кабель новый'}});
- nameCell.dispatchEvent(pasteEvent);
- assert.equal(nameCell.textContent,'Кабель новый','paste inserts plain text into the editable name');
- nameCell.dispatchEvent(new w.FocusEvent('focusout',{bubbles:true}));
+ const nameInput=d.querySelector('[data-edit-name="8"]');
+ assert.equal(nameInput?.tagName,'INPUT','nomenclature editing uses a native text input');
+ assert.equal(nameInput?.type,'text');
+ assert.equal(nameInput?.hasAttribute('contenteditable'),false,'native input avoids contenteditable selection/paste issues');
+ nameInput.dispatchEvent(new w.FocusEvent('focusin',{bubbles:true}));
+ nameInput.setSelectionRange(0,nameInput.value.length);
+ nameInput.setRangeText('Кабель новый Norton'); // same selection replacement used by native paste
+ nameInput.dispatchEvent(new w.Event('input',{bubbles:true}));
+ assert.equal(nameInput.value,'Кабель новый Norton','pasted text replaces the selected name instead of merging with it');
+ nameInput.dispatchEvent(new w.FocusEvent('focusout',{bubbles:true}));
  await tick();
  const nameRequest=requests.find(req=>req.path==='api/name-override');
  assert.ok(nameRequest,'editing a name sends it to the server');
- assert.deepEqual(JSON.parse(nameRequest.body),{excelRow:8,name:'Кабель новый'});
+ assert.deepEqual(JSON.parse(nameRequest.body),{excelRow:8,name:'Кабель новый Norton'});
  // Expanded Parameters can push anchors down; keep popup actions above taskbar.
  const pop=d.getElementById('excelFilterPopover'),anchor=d.querySelector('[data-filter-col="supplier"]');
  const oldAnchorRect=anchor.getBoundingClientRect,oldPopRect=pop.getBoundingClientRect,oldHeight=w.innerHeight;
