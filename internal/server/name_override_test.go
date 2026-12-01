@@ -22,8 +22,11 @@ func TestNameOverridePersistsInWorkbookAndHistory(t *testing.T) {
 	if err := app.LoadWorkbookFromPath(repoFile); err != nil { t.Fatal(err) }
 	h := app.Handler()
 	if len(app.wb.Items) == 0 { t.Fatal("fixture must have workbook items") }
-	row := app.wb.Items[0].ExcelRow
-	original := app.wb.Items[0].Name
+	targetIndex := len(app.wb.Items) / 2
+	row := app.wb.Items[targetIndex].ExcelRow
+	original := app.wb.Items[targetIndex].Name
+	originalNames := make(map[int]string, len(app.wb.Items))
+	for _, item := range app.wb.Items { originalNames[item.ExcelRow] = item.Name }
 
 	getHistory := func() actionHistorySnapshot {
 		t.Helper()
@@ -49,6 +52,16 @@ func TestNameOverridePersistsInWorkbookAndHistory(t *testing.T) {
 	env := applyName(changed)
 	if app.nameOverrides[row] != changed || app.nameOriginals[row] != original { t.Fatalf("unexpected override tracking: %#v %#v", app.nameOverrides, app.nameOriginals) }
 	if env.NameOverrides[row] != changed { t.Fatalf("state envelope does not contain edited name: %#v", env.NameOverrides) }
+	for _, item := range app.wb.Items {
+		if item.ExcelRow != row && item.Name != originalNames[item.ExcelRow] {
+			t.Fatalf("editing Excel row %d changed workbook row %d: got %q want %q", row, item.ExcelRow, item.Name, originalNames[item.ExcelRow])
+		}
+	}
+	for _, item := range app.report.Items {
+		if item.ExcelRow != row && item.Name != originalNames[item.ExcelRow] {
+			t.Fatalf("editing Excel row %d changed report row %d: got %q want %q", row, item.ExcelRow, item.Name, originalNames[item.ExcelRow])
+		}
+	}
 	parsed, err := xlsx.ParseBytes(app.rawXLSX, "edited.xlsx")
 	if err != nil { t.Fatalf("edited XLSX does not parse: %v", err) }
 	idx := findWorkbookItemIndex(parsed, row)
