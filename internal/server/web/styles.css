@@ -1482,16 +1482,26 @@ body.col-resize-active * {
   font-weight: 500;
   line-height: 1.15;
 }
-.name-edit-value {
-  display: inline;
-  min-width: 100%;
-  cursor: text;
-  -webkit-user-modify: read-write-plaintext-only;
-}
-.name-edit-value:focus {
-  outline: 1px solid color-mix(in srgb, var(--primary) 65%, transparent);
-  outline-offset: 1px;
+.name-edit-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 60px;
+  margin: 0;
+  padding: 1px 2px;
+  border: 1px solid transparent;
   border-radius: 2px;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  cursor: text;
+}
+.name-edit-input:focus {
+  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  background: var(--surface, #fff);
 }
 
 .data-table th.unit-col,
