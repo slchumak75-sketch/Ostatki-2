@@ -3367,6 +3367,27 @@
       copyTextToClipboard(value, isSku ? 'Артикул скопирован' : 'Штрихкод скопирован');
     }, true);
     let nameEditQueue = Promise.resolve();
+    function applyNameEditResult(env, row, value, input) {
+      const returnedItem = env?.report?.items?.find(item => Number(item.excelRow) === row);
+      if (!returnedItem || returnedItem.name !== value) throw new Error(`Сервер не подтвердил изменение строки ${row}`);
+      state.nameOverrides = env.nameOverrides || state.nameOverrides || {};
+      // Не применять весь state envelope: это перестраивает таблицу и может
+      // поменять визуальный порядок строк во время blur. Синхронизируем только
+      // запись с точным ExcelRow, не позицию элемента в отсортированном списке.
+      const update = items => {
+        for (const item of items || []) if (Number(item.excelRow) === row) item.name = value;
+      };
+      update(state.report?.items);
+      update(state.filteredItems);
+      const mapped = state.rowMap.get(row);
+      if (mapped) mapped.name = value;
+      if (input?.isConnected) {
+        input.value = value;
+        input.dataset.originalName = value;
+        delete input.dataset.pendingName;
+      }
+      if (state.report) populateFilterDropdowns(state.report);
+    }
     const cleanEditedName = value => String(value ?? '')
       .replace(/[\r\n\t]/g, ' ')
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
@@ -3404,7 +3425,7 @@
         try {
           const env = await apiPost('api/name-override', {excelRow: row, name: value}, {unabortable: true});
           if (epoch !== state.clientEpoch) return;
-          applyEnvelope(env);
+          applyNameEditResult(env, row, value, input);
           state.hasUnsavedChanges = true;
         } catch (err) {
           if (input.isConnected && input.dataset.pendingName === value) {

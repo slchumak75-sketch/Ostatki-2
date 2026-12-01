@@ -6,10 +6,11 @@ const dom = new JSDOM(fs.readFileSync('internal/server/web/index.html','utf8'), 
 const w=dom.window, d=w.document;
 const item=(row,name,stock)=>({excelRow:row,name,closingStock:stock,sku:String(row),warehouse:'Склад',group:'Группа',supplier:row === 8 ? 'Первый' : 'Второй',sumSalesLast12M:row === 10 ? 0 : 5,salesSegment:row === 8 ? 0 : 5,autoOrderQty:row === 10 ? 0 : (row === 8 ? 2 : 3),finalOrderQty:row === 10 ? 0 : (row === 8 ? 2 : 3),manualOverride:row === 10 ? 0 : (row === 8 ? 2 : 3),purchasePrice:1,monthlySales:[]});
 const requests=[];
+const editedNames=new Map();
 const heartbeatTimers=[];
 const realInterval=w.setInterval.bind(w);
 w.setInterval=(cb,ms)=>{if(ms===3000) heartbeatTimers.push(cb);return realInterval(cb,ms);};
-w.fetch=async(path,options={})=>{if(path==='api/etalon/import')return {ok:true,json:async()=>({etalonLoaded:true,etalonProperties:{},properties:{},nomenclature:{}})};if(path==='api/workbook/check')return {ok:true,json:async()=>({items:3,fileName:'new.xlsx',warehouses:[],duplicates:0,noPrices:0})};if(path==='api/properties')return {ok:true,json:async()=>({properties:{},etalonLoaded:true,etalonProperties:{}})};requests.push({path,body:options.body});return ({ok:true,json:async()=>({report:{items:[item(8,'Кабель',0),item(9,'Автомат',2)],warehouses:[],groups:[],suppliers:[],periods:[],params:{},fileName:'test.xlsx'}})});};
+w.fetch=async(path,options={})=>{if(path==='api/etalon/import')return {ok:true,json:async()=>({etalonLoaded:true,etalonProperties:{},properties:{},nomenclature:{}})};if(path==='api/workbook/check')return {ok:true,json:async()=>({items:3,fileName:'new.xlsx',warehouses:[],duplicates:0,noPrices:0})};if(path==='api/properties')return {ok:true,json:async()=>({properties:{},etalonLoaded:true,etalonProperties:{}})};requests.push({path,body:options.body});if(path==='api/name-override'){const edit=JSON.parse(options.body);editedNames.set(edit.excelRow,edit.name);}return ({ok:true,json:async()=>({report:{items:[item(8,editedNames.get(8)||'Кабель',0),item(15,editedNames.get(15)||'Автомат',2)],warehouses:[],groups:[],suppliers:[],periods:[],params:{},fileName:'test.xlsx'}})});};
 w.scrollTo=()=>{};
 const alerts=[];w.alert=message=>alerts.push(message);
 new w.MutationObserver(()=>{const box=d.getElementById('safetyDialog');if(box&&!box.classList.contains('hidden'))d.getElementById('safetyDialogYes').click();}).observe(d.body,{subtree:true,attributes:true,attributeFilter:['class']});
@@ -20,20 +21,22 @@ const tick=()=>new Promise(r=>setTimeout(r,30));
  const referenceInput=d.getElementById('etalonFileInput');Object.defineProperty(referenceInput,'files',{configurable:true,value:[new w.File(['ref'],'Эталон.xlsx')]});referenceInput.dispatchEvent(new w.Event('change'));await tick();
 for(const id of ['btnSales12','btnRelevant'])d.getElementById(id).click(); // Б59: один клик
  assert.equal(d.querySelectorAll('#tableBody tr[data-row]').length,2,'Default excludes products without 12-month sales');
- const nameInput=d.querySelector('[data-edit-name="8"]');
+ const nameInput=d.querySelector('[data-edit-name="15"]');
  assert.equal(nameInput?.tagName,'INPUT','nomenclature editing uses a native text input');
  assert.equal(nameInput?.type,'text');
  assert.equal(nameInput?.hasAttribute('contenteditable'),false,'native input avoids contenteditable selection/paste issues');
  nameInput.dispatchEvent(new w.FocusEvent('focusin',{bubbles:true}));
  nameInput.setSelectionRange(0,nameInput.value.length);
- nameInput.setRangeText('Кабель новый Norton'); // same selection replacement used by native paste
+ nameInput.setRangeText('Автомат новый Norton'); // same selection replacement used by native paste
  nameInput.dispatchEvent(new w.Event('input',{bubbles:true}));
- assert.equal(nameInput.value,'Кабель новый Norton','pasted text replaces the selected name instead of merging with it');
+ assert.equal(nameInput.value,'Автомат новый Norton','pasted text replaces the selected name instead of merging with it');
  nameInput.dispatchEvent(new w.FocusEvent('focusout',{bubbles:true}));
  await tick();
  const nameRequest=requests.find(req=>req.path==='api/name-override');
  assert.ok(nameRequest,'editing a name sends it to the server');
- assert.deepEqual(JSON.parse(nameRequest.body),{excelRow:8,name:'Кабель новый Norton'});
+ assert.deepEqual(JSON.parse(nameRequest.body),{excelRow:15,name:'Автомат новый Norton'},'editing a sparse physical row sends its Excel row, not its visible index');
+ assert.equal(d.querySelector('[data-edit-name="8"]').value,'Кабель','an edit must not alter a neighboring row');
+ assert.equal(nameInput.value,'Автомат новый Norton','the acknowledged edit stays in the same input without rebuilding/reordering the table');
  // Expanded Parameters can push anchors down; keep popup actions above taskbar.
  const pop=d.getElementById('excelFilterPopover'),anchor=d.querySelector('[data-filter-col="supplier"]');
  const oldAnchorRect=anchor.getBoundingClientRect,oldPopRect=pop.getBoundingClientRect,oldHeight=w.innerHeight;
@@ -75,7 +78,7 @@ for(const id of ['btnSales12','btnRelevant'])d.getElementById(id).click(); // Б
  d.getElementById('efClearAllPlus').click();
  assert.equal(d.querySelectorAll('[data-plus-row]:checked').length,0);
  d.getElementById('btnClearAllExcelFilters').click();
- assert.equal(d.querySelector('[data-plus-row="9"]').checked,true,'Hidden marks must be preserved');
+ assert.equal(d.querySelector('[data-plus-row="15"]').checked,true,'Hidden marks must be preserved');
  d.querySelector('[data-filter-col="plus"]').click();
  for(let i=0;i<3;i++) d.getElementById('efClearAllPlus').click();
  assert.ok(d.querySelectorAll('[data-plus-row]:checked').length>0,'First three clicks do not clear');

@@ -255,7 +255,12 @@ func TestWriteTextColumnLossless(t *testing.T) {
 	wb, raw, err := xlsx.ReadFile(repoFile)
 	if err != nil { t.Fatalf("ReadFile failed: %v", err) }
 	if wb.NameCol <= 0 { t.Fatalf("expected detected nomenclature column, got %d", wb.NameCol) }
-	row := wb.Items[0].ExcelRow
+	// Use a row well away from the start: regressions that confuse a visible
+	// index with the worksheet row can otherwise look correct on the first row.
+	targetIndex := len(wb.Items) / 2
+	row := wb.Items[targetIndex].ExcelRow
+	originalNames := make(map[int]string, len(wb.Items))
+	for _, item := range wb.Items { originalNames[item.ExcelRow] = item.Name }
 	want := `Новая & <номенклатура> "тест"`
 	updated, err := xlsx.WriteTextColumnLossless(raw, wb.NameCol, map[int]string{row: want})
 	if err != nil { t.Fatalf("WriteTextColumnLossless failed: %v", err) }
@@ -264,6 +269,12 @@ func TestWriteTextColumnLossless(t *testing.T) {
 	idx := findItemByExcelRow(gotWB.Items, row)
 	if idx < 0 { t.Fatalf("edited row %d is missing after round trip", row) }
 	if gotWB.Items[idx].Name != want { t.Fatalf("edited name mismatch: got %q want %q", gotWB.Items[idx].Name, want) }
+	for _, item := range gotWB.Items {
+		if item.ExcelRow == row { continue }
+		if item.Name != originalNames[item.ExcelRow] {
+			t.Fatalf("editing Excel row %d changed row %d: got %q want %q", row, item.ExcelRow, item.Name, originalNames[item.ExcelRow])
+		}
+	}
 
 	cleared, err := xlsx.WriteTextColumnLossless(updated, wb.NameCol, map[int]string{row: ""})
 	if err != nil { t.Fatalf("clearing a text cell failed: %v", err) }
