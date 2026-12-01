@@ -56,6 +56,7 @@
     searchDebounceTimer: null,
     pendingOverrides: new Map(),
     supplierOriginals: {},
+    nameOverrides: {},
     filledOrderScopes: new Set(),
     autoFilledQuantities: {},
     highlightedOrderRows: new Set(),
@@ -1223,6 +1224,7 @@
     state.lastSavedAt = env.lastSavedAt || '';
     state.report = env.report || null;
     state.supplierOriginals = env.supplierOriginals || {};
+    state.nameOverrides = env.nameOverrides || {};
     window.SalesCharts?.update(state.report);
 
     el('btnSaveInPlace')?.classList.toggle('hidden', !state.canSaveInPlace);
@@ -2022,7 +2024,7 @@
       <td class="wh-cell${whCellTintClass(it.warehouse)}" title="${esc(it.warehouse)}">${esc(it.warehouse)}</td>
       <td class="grp-cell" title="${esc(it.group)}">${esc(it.group)}</td>
       <td class="sku-cell"><span class="sku-main" data-copy-sku="${esc(it.sku)}" title="Артикул (клик — копировать)">${esc(it.sku)}</span><span class="sku-barcode" data-copy-barcode="${esc(it.barcode || '')}" title="Штрихкод (клик — копировать)">${esc(it.barcode || '')}</span></td>
-      <td class="name-cell" data-stock-row="${it.excelRow}" tabindex="0" aria-describedby="warehouseStockPopover">${esc(it.name)}${state.comparison?.get(it.excelRow)?.reason?`<div class="comparison-reason">${esc(state.comparison.get(it.excelRow).reason)}</div>`:''}</td>
+      <td class="name-cell" data-stock-row="${it.excelRow}" tabindex="0" aria-describedby="warehouseStockPopover"><span class="name-edit-value" data-edit-name="${it.excelRow}" contenteditable="true" role="textbox" aria-label="Номенклатура, строка ${it.excelRow}" spellcheck="false" title="Редактирование: ввод; копирование/вставка — Ctrl+C / Ctrl+V">${esc(it.name)}</span>${state.comparison?.get(it.excelRow)?.reason?`<div class="comparison-reason">${esc(state.comparison.get(it.excelRow).reason)}</div>`:''}</td>
       <td class="unit-cell">шт.</td>
       <td class="seg-cell" data-rating-row="${it.excelRow}"><span class="seg-pill seg-${segNum}" data-rating-row="${it.excelRow}">${segNum}</span></td>
       <td class="num-col col-5digits">${fmtInt(it.sumSalesLast12M)}</td>
@@ -3364,6 +3366,48 @@
       if (!value) return;
       copyTextToClipboard(value, isSku ? 'Артикул скопирован' : 'Штрихкод скопирован');
     }, true);
+    let nameEditQueue = Promise.resolve();
+    const cleanEditedName = value => String(value||'').replace(/[\\r\\n]+/g,' ').replace(/[\\t\\0-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]/g,'').trim().slice(0,500);
+    el('tableBody').addEventListener('focusin',e=>{
+      const cell=e.target.closest('[data-edit-name]');if(!cell)return;
+      cell.dataset.originalName=cell.textContent;
+    });
+    el('tableBody').addEventListener('paste',e=>{
+      const cell=e.target.closest('[data-edit-name]');if(!cell)return;
+      const text=e.clipboardData?.getData('text/plain');if(text==null)return;
+      e.preventDefault();
+      const clean=text.replace(/[\\r\\n]+/g,' ').replace(/\\t/g,' ');
+      if(document.execCommand?.('insertText',false,clean))return;
+      const selection=window.getSelection();if(!selection?.rangeCount)return;
+      const range=selection.getRangeAt(0);range.deleteContents();
+      const node=document.createTextNode(clean);range.insertNode(node);range.setStartAfter(node);range.collapse(true);selection.removeAllRanges();selection.addRange(range);
+      cell.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    el('tableBody').addEventListener('keydown',e=>{
+      const cell=e.target.closest('[data-edit-name]');if(!cell)return;
+      if(e.key==='Enter'){e.preventDefault();cell.blur();}
+      else if(e.key==='Escape'){e.preventDefault();cell.textContent=cell.dataset.originalName??cell.textContent;cell.blur();}
+    });
+    el('tableBody').addEventListener('focusout',e=>{
+      const cell=e.target.closest('[data-edit-name]');if(!cell)return;
+      const value=cleanEditedName(cell.textContent),original=cell.dataset.originalName??'';
+      cell.textContent=value;
+      if(value===original)return;
+      const row=Number(cell.dataset.editName),epoch=state.clientEpoch;
+      cell.dataset.pendingName=value;state.hasUnsavedChanges=true;
+      nameEditQueue=nameEditQueue.then(async()=>{
+        if(epoch!==state.clientEpoch)return;
+        try{
+          const env=await apiPost('api/name-override',{excelRow:row,name:value},{unabortable:true});
+          if(epoch!==state.clientEpoch)return;
+          applyEnvelope(env);state.hasUnsavedChanges=true;
+        }catch(err){
+          if(cell.isConnected&&cell.dataset.pendingName===value){cell.textContent=original;cell.dataset.originalName=original;}
+          showToast(`Не удалось сохранить номенклатуру: ${err.message}`);
+        }
+      });
+    });
+    document.addEventListener('click',e=>{if(e.target.closest('[data-edit-name]'))hideWarehouseStock();});
     el('btnSaveFields').addEventListener('click', saveFields);
     // Б83: обновление программы по присланному файлу новой версии.
     el('btnUpdateApp')?.addEventListener('click', async () => {
@@ -4333,6 +4377,7 @@
     el('btnStockSearchMode').addEventListener('click',()=>{if(state.stockHintsDisabled)return;state.stockSearchMode=state.stockSearchMode==='other'?'similar':'other';state.hasUnsavedChanges=true;syncStockSearchControls();hideWarehouseStock();});
     const stockPop=el('warehouseStockPopover');
     document.addEventListener('click',e=>{
+      if(e.target.closest('[data-edit-name]'))return;
       const anchor=e.target.closest('[data-stock-row]');
       if(anchor){
         const row=Number(anchor.dataset.stockRow);
@@ -4342,15 +4387,17 @@
       }else if(!stockPop.contains(e.target))hideWarehouseStock();
     });
     document.addEventListener('mouseover',e=>{
+      if(e.target.closest('[data-edit-name]'))return;
       const anchor=e.target.closest('[data-stock-row]');
       if(anchor){cancelStockPopoverHide();if(stockPopoverPinnedRow===null && !anchor.contains(e.relatedTarget))showWarehouseStock(anchor);}
     });
     document.addEventListener('mouseout',e=>{
+      if(e.target.closest('[data-edit-name]'))return;
       const anchor=e.target.closest('[data-stock-row]');
       if(anchor && !anchor.contains(e.relatedTarget) && !stockPop.contains(e.relatedTarget))scheduleStockPopoverHide();
     });
-    document.addEventListener('focusin',e=>{const anchor=e.target.closest('[data-stock-row]');if(anchor && stockPopoverPinnedRow===null){cancelStockPopoverHide();showWarehouseStock(anchor);}});
-    document.addEventListener('focusout',e=>{if(e.target.closest('[data-stock-row]') && !stockPop.contains(e.relatedTarget))scheduleStockPopoverHide();});
+    document.addEventListener('focusin',e=>{if(e.target.closest('[data-edit-name]'))return;const anchor=e.target.closest('[data-stock-row]');if(anchor && stockPopoverPinnedRow===null){cancelStockPopoverHide();showWarehouseStock(anchor);}});
+    document.addEventListener('focusout',e=>{if(e.target.closest('[data-edit-name]'))return;if(e.target.closest('[data-stock-row]') && !stockPop.contains(e.relatedTarget))scheduleStockPopoverHide();});
     document.addEventListener('keydown',e=>{if(e.key==='Escape')hideWarehouseStock();});
     stockPop.addEventListener('mouseenter',cancelStockPopoverHide);
     stockPop.addEventListener('mouseleave',hideWarehouseStock);

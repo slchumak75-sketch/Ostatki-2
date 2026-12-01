@@ -250,6 +250,38 @@ func TestReadAndWriteRealRepositoryWorkbookLossless(t *testing.T) {
 	}
 }
 
+func TestWriteTextColumnLossless(t *testing.T) {
+	repoFile := filepath.Join("..", "..", "Ведомость с периодом ОК (1).xlsx")
+	wb, raw, err := xlsx.ReadFile(repoFile)
+	if err != nil { t.Fatalf("ReadFile failed: %v", err) }
+	if wb.NameCol <= 0 { t.Fatalf("expected detected nomenclature column, got %d", wb.NameCol) }
+	row := wb.Items[0].ExcelRow
+	want := `Новая & <номенклатура> "тест"`
+	updated, err := xlsx.WriteTextColumnLossless(raw, wb.NameCol, map[int]string{row: want})
+	if err != nil { t.Fatalf("WriteTextColumnLossless failed: %v", err) }
+	gotWB, err := xlsx.ParseBytes(updated, "edited.xlsx")
+	if err != nil { t.Fatalf("re-parse failed: %v", err) }
+	idx := findItemByExcelRow(gotWB.Items, row)
+	if idx < 0 { t.Fatalf("edited row %d is missing after round trip", row) }
+	if gotWB.Items[idx].Name != want { t.Fatalf("edited name mismatch: got %q want %q", gotWB.Items[idx].Name, want) }
+
+	cleared, err := xlsx.WriteTextColumnLossless(updated, wb.NameCol, map[int]string{row: ""})
+	if err != nil { t.Fatalf("clearing a text cell failed: %v", err) }
+	clearedWB, err := xlsx.ParseBytes(cleared, "cleared.xlsx")
+	if err != nil { t.Fatalf("re-parse cleared workbook failed: %v", err) }
+	idx = findItemByExcelRow(clearedWB.Items, row)
+	if idx < 0 || clearedWB.Items[idx].Name != "" { t.Fatalf("expected cleared name for row %d, got %+v", row, clearedWB.Items[idx]) }
+
+	if _, err := xlsx.WriteTextColumnLossless(raw, wb.NameCol, map[int]string{999999: "missing"}); err == nil {
+		t.Fatal("expected a missing workbook row to be rejected")
+	}
+}
+
+func findItemByExcelRow(items []model.RawItem, row int) int {
+	for i := range items { if items[i].ExcelRow == row { return i } }
+	return -1
+}
+
 func TestParseBytesRejectsLegacyXls(t *testing.T) {
 	ole := []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00}
 	_, err := xlsx.ParseBytes(ole, "Ведомость 08.11.2026.xls")

@@ -39,6 +39,7 @@ type WorkbookData struct {
 	CreatedDate  string         `json:"createdDate"`  // YYYY-MM-DD из docProps/core.xml
 	ModifiedDate string         `json:"modifiedDate"` // YYYY-MM-DD из docProps/core.xml
 	HeaderRow    int            `json:"headerRow"`    // Строка шапки (7)
+	NameCol      int            `json:"nameCol"`      // Столбец «Номенклатура»
 	OrderCol     int            `json:"orderCol"`     // Целевой столбец «К закупкам» (8 = H)
 	OrderHeader  string         `json:"orderHeader"`  // Заголовок столбца 8
 	Periods      []PeriodColumn `json:"periods"`
@@ -314,8 +315,10 @@ type SavedDatabaseSnapshot struct {
 	SourceFileName          string         `json:"sourceFileName"`
 	WarehouseLabel          string         `json:"warehouseLabel"`
 	Params                  ForecastParams `json:"params"`
-	Overrides               map[int]int    `json:"overrides"`
-	SupplierSelectionActive bool           `json:"supplierSelectionActive"`
+	Overrides               map[int]int       `json:"overrides"`
+	NameOverrides           map[int]string    `json:"nameOverrides,omitempty"`
+	NameOriginals           map[int]string    `json:"nameOriginals,omitempty"`
+	SupplierSelectionActive bool              `json:"supplierSelectionActive"`
 	SelectedSuppliers       []string       `json:"selectedSuppliers"`
 	UI                      SavedUIState   `json:"ui"`
 }

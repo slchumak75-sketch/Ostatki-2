@@ -1482,6 +1482,17 @@ body.col-resize-active * {
   font-weight: 500;
   line-height: 1.15;
 }
+.name-edit-value {
+  display: inline;
+  min-width: 100%;
+  cursor: text;
+  -webkit-user-modify: read-write-plaintext-only;
+}
+.name-edit-value:focus {
+  outline: 1px solid color-mix(in srgb, var(--primary) 65%, transparent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
 
 .data-table th.unit-col,
 .data-table td.unit-cell {

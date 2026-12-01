@@ -117,6 +117,161 @@ func WriteOrderColumnLossless(
 	return outBuf.Bytes(), nil
 }
 
+// WriteTextColumnLossless updates only selected text cells in the first worksheet,
+// keeping the original ZIP parts, cell styles, drawings and workbook formatting.
+func WriteTextColumnLossless(rawXLSX []byte, targetCol int, valuesByRow map[int]string) ([]byte, error) {
+	if len(valuesByRow) == 0 {
+		return rawXLSX, nil
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rawXLSX), int64(len(rawXLSX)))
+	if err != nil {
+		return nil, fmt.Errorf("чтение исходного XLSX: %w", err)
+	}
+	files := make(map[string]*zip.File, len(zr.File))
+	for _, f := range zr.File {
+		files[f.Name] = f
+	}
+	_, sheetPath, err := resolveFirstSheet(files)
+	if err != nil {
+		return nil, err
+	}
+	sheetFile := files[sheetPath]
+	if sheetFile == nil {
+		return nil, fmt.Errorf("не найден лист %s", sheetPath)
+	}
+	rawSheet, err := readZipEntry(sheetFile)
+	if err != nil {
+		return nil, err
+	}
+	updatedSheet, removedSharedStrings, err := patchWorksheetTextColumn(rawSheet, targetCol, valuesByRow)
+	if err != nil {
+		return nil, err
+	}
+	var updatedSST []byte
+	if removedSharedStrings > 0 && files["xl/sharedStrings.xml"] != nil {
+		rawSST, err := readZipEntry(files["xl/sharedStrings.xml"])
+		if err != nil { return nil, err }
+		updatedSST = decrementSharedStringCount(rawSST, removedSharedStrings)
+	}
+	var out bytes.Buffer
+	out.Grow(len(rawXLSX) + 1024)
+	zw := zip.NewWriter(&out)
+	for _, f := range zr.File {
+		var data []byte
+		switch f.Name {
+		case sheetPath:
+			data = updatedSheet
+		case "xl/sharedStrings.xml":
+			if updatedSST != nil { data = updatedSST }
+		}
+		if data == nil {
+			data, err = readZipEntry(f)
+			if err != nil { return nil, err }
+		}
+		if err := addZipPart(zw, f.Name, data); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func patchWorksheetTextColumn(rawSheet []byte, targetCol int, valuesByRow map[int]string) ([]byte, int, error) {
+	if targetCol <= 0 {
+		return nil, 0, fmt.Errorf("неверный номер столбца номенклатуры")
+	}
+	src := string(rawSheet)
+	col := ColIndexToLetters(targetCol)
+	var out strings.Builder
+	out.Grow(len(src) + len(valuesByRow)*64)
+	pending := make(map[int]bool, len(valuesByRow))
+	for row := range valuesByRow { pending[row] = true }
+	cursor := 0
+	removedSharedStrings := 0
+	for {
+		rel := strings.Index(src[cursor:], "<row ")
+		if rel < 0 { out.WriteString(src[cursor:]); break }
+		start := cursor + rel
+		openEndRel := strings.IndexByte(src[start:], '>')
+		if openEndRel < 0 { out.WriteString(src[cursor:]); break }
+		openEnd := start + openEndRel + 1
+		rowOpen := src[start:openEnd]
+		rowNum, _ := strconv.Atoi(extractAttrFast(rowOpen, "r"))
+		if strings.HasSuffix(rowOpen, "/>" ) { out.WriteString(src[cursor:openEnd]); cursor=openEnd; continue }
+		closeRel := strings.Index(src[openEnd:], "</row>")
+		if closeRel < 0 { out.WriteString(src[cursor:]); break }
+		bodyEnd := openEnd + closeRel
+		end := bodyEnd + len("</row>")
+		value, wanted := valuesByRow[rowNum]
+		if !wanted {
+			out.WriteString(src[cursor:end]); cursor=end; continue
+		}
+		body := src[openEnd:bodyEnd]
+		ref := col + strconv.Itoa(rowNum)
+		cellStart := -1
+		cellOpenEnd := -1
+		cellEnd := -1
+		for search := 0; search < len(body); {
+			relCell := strings.Index(body[search:], "<c ")
+			if relCell < 0 { break }
+			cs := search + relCell
+			openRel := strings.IndexByte(body[cs:], '>')
+			if openRel < 0 { break }
+			ce := cs + openRel + 1
+			cellOpen := body[cs:ce]
+			if extractAttrFast(cellOpen, "r") == ref {
+				cellStart, cellOpenEnd = cs, ce
+				if strings.HasSuffix(cellOpen, "/>" ) { cellEnd = ce } else if inner := strings.Index(body[ce:], "</c>"); inner >= 0 { cellEnd = ce + inner + len("</c>") }
+				break
+			}
+			if strings.HasSuffix(cellOpen, "/>" ) { search = ce; continue }
+			inner := strings.Index(body[ce:], "</c>")
+			if inner < 0 { break }
+			search = ce + inner + len("</c>")
+		}
+		if cellStart < 0 || cellEnd < 0 {
+			return nil, 0, fmt.Errorf("не найдена ячейка %s для изменения номенклатуры", ref)
+		}
+		oldOpen := body[cellStart:cellOpenEnd]
+		if extractAttrFast(oldOpen, "t") == "s" { removedSharedStrings++ }
+		style := extractAttrFast(oldOpen, "s")
+		styleAttr := ""
+		if style != "" { styleAttr = ` s="` + style + `"` }
+		preserve := ""
+		if strings.TrimSpace(value) != value { preserve = ` xml:space="preserve"` }
+		cell := `<c r="` + ref + `"` + styleAttr + ` t="inlineStr"><is><t` + preserve + `>` + html.EscapeString(value) + `</t></is></c>`
+		out.WriteString(src[cursor:start])
+		out.WriteString(rowOpen)
+		out.WriteString(body[:cellStart]); out.WriteString(cell); out.WriteString(body[cellEnd:])
+		out.WriteString("</row>")
+		cursor=end
+		delete(pending, rowNum)
+	}
+	if len(pending) > 0 {
+		for row := range pending { return nil, 0, fmt.Errorf("строка %d не найдена в листе XLSX", row) }
+	}
+	return []byte(out.String()), removedSharedStrings, nil
+}
+
+func decrementSharedStringCount(raw []byte, amount int) []byte {
+	if amount <= 0 { return raw }
+	indices := sstCountRe.FindSubmatchIndex(raw)
+	if len(indices) != 4 { return raw }
+	count, err := strconv.Atoi(string(raw[indices[2]:indices[3]]))
+	if err != nil { return raw }
+	count -= amount
+	if count < 0 { count = 0 }
+	result := make([]byte, 0, len(raw)+8)
+	result = append(result, raw[:indices[0]]...)
+	result = append(result, `count="`...)
+	result = strconv.AppendInt(result, int64(count), 10)
+	result = append(result, '"')
+	result = append(result, raw[indices[1]:]...)
+	return result
+}
+
 // SaveOrderColumnToFile атомарно сохраняет заполненный .xlsx на диск.
 func SaveOrderColumnToFile(
 	outPath string,
