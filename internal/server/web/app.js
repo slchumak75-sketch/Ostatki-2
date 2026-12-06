@@ -109,11 +109,11 @@
     ovColWidths: null,
   };
 
-  let referenceDate='',referenceName='',dialogBusy=false,workRevision=0;
+  let referenceDate='',referenceName='',referenceError='',referenceLoading=false,dialogBusy=false,workRevision=0;
   function renderSafetyStatus(){
     const target=el('safetyStatus');if(!target)return;
     const refPart=referenceName?`Эталон сохранён${referenceDate?' • '+new Date(referenceDate).toLocaleString('ru-RU'):''}`:'Эталон не загружен';
-    target.textContent=`${refPart}${state.isSavingDb?' • Сохранение…':''}${state.report && state.hasUnsavedChanges?' • Есть несохранённые изменения':''}`;
+    target.textContent=`${refPart}${referenceLoading?' • Загрузка эталона…':''}${referenceError?` • Ошибка загрузки: ${referenceError}`:''}${state.isSavingDb?' • Сохранение…':''}${state.report && state.hasUnsavedChanges?' • Есть несохранённые изменения':''}`;
   }
   function safetyDialog(title,lines,fields='',validate=null,opts={}) {
     if(dialogBusy)return Promise.resolve(false);
@@ -193,6 +193,7 @@
   let pendingWorkbookAfterEtalon = false;
   function updateEtalon(data) {
     resetActionHistory();
+    referenceError = '';
     etalonLoaded = Boolean(data.etalonLoaded);
     if (data.etalonProperties) etalonPropertyKeys = data.etalonProperties;
     referenceDate=etalonLoaded?(data.etalonSavedAt || data.savedAt || referenceDate):'';referenceName=etalonLoaded?(data.etalonFileName || data.fileName || referenceName):'';renderSafetyStatus();
@@ -4210,6 +4211,7 @@
       const file=e.target.files?.[0];if(!file)return;
       const epoch=state.clientEpoch;
       const button=el('btnLoadEtalon');button.disabled=true;
+      referenceError='';referenceLoading=true;renderSafetyStatus();
       try {
         await syncProperties();
         if(etalonLoaded && !await safetyDialog('Заменить эталон из файла?',`Текущий эталон: ${referenceName}\nНовый файл: ${file.name}\nРабочие галочки будут применены из загруженного эталона. Предыдущий эталон останется в истории.`))return;
@@ -4226,8 +4228,12 @@
         applyNomenclatureProperties();
         if(pendingWorkbookAfterEtalon){pendingWorkbookAfterEtalon=false;el('fileInput').click();return;}
         showToast('Эталон загружен в программу. Рейтинг и остаток эталона сохранены; рабочие остатки 1С не изменены.');
-      } catch(err) {showToast(`Ошибка загрузки эталона: ${err.message}`);}
-      finally {e.target.value='';button.disabled=false;}
+      } catch(err) {
+        referenceError = err.message || 'неизвестная ошибка';
+        renderSafetyStatus();
+        showToast(`Ошибка загрузки эталона: ${referenceError}`);
+      }
+      finally {referenceLoading=false;renderSafetyStatus();e.target.value='';button.disabled=false;}
     });
     el('btnExportRadar').addEventListener('click',async()=>{
       const button=el('btnExportRadar');button.disabled=true;
@@ -6539,6 +6545,8 @@
       paramsBodyUserManaged = false;syncPlanningChrome(false, false);
       if (state.report) {await syncProperties().catch(err=>showToast(err.message));clearTimeout(historyTimer);await recordActionHistory();}
     } catch (err) {
+      referenceError = err.message || 'не удалось прочитать сохранённый эталон';
+      renderSafetyStatus();
       el('fileMetaLine').textContent = 'Откройте или перетащите файл Ведомости (.xlsx) для начала работы';
       showToast(err.message);
     }

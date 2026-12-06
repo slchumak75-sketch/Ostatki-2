@@ -57,6 +57,57 @@ func etalonReport(t *testing.T, app *server.AppServer) *model.CalculationReport 
 	return env.Report
 }
 
+func TestStartupRecoversEtalonFromSavedExcelCopy(t *testing.T) {
+	for _, corruptCatalog := range []bool{false, true} {
+		name := "missing catalog"
+		if corruptCatalog {
+			name = "corrupt catalog"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			app := server.New(false)
+			app.SetSaveDir(dir)
+			key := xlsx.NomenclaturePropertyKey("SKU-RECOVER", "", "Recovered item", "Warehouse")
+			record := model.NomenclatureRecord{Warehouse: "Warehouse", SKU: "SKU-RECOVER", Name: "Recovered item", Checked: true, Rating: 3, Stock: 12}
+			raw, err := xlsx.GenerateNomenclatureXLSX(map[string]model.NomenclatureRecord{key: record})
+			if err != nil {
+				t.Fatal(err)
+			}
+			backupDir := filepath.Join(dir, "Эталон")
+			if err := os.MkdirAll(backupDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(backupDir, "Эталон, 30.11.2026.xlsx"), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			catalogDir := filepath.Join(dir, "Свойства Номенклатуры")
+			if corruptCatalog {
+				if err := os.MkdirAll(catalogDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(catalogDir, "etalon.json"), []byte("{damaged"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			status := etalonRequest(t, app, http.MethodGet, "/api/properties", nil)
+			var loaded struct {
+				EtalonLoaded      bool            `json:"etalonLoaded"`
+				EtalonProperties map[string]bool `json:"etalonProperties"`
+			}
+			if err := json.Unmarshal(status.Body.Bytes(), &loaded); err != nil {
+				t.Fatal(err)
+			}
+			if !loaded.EtalonLoaded || !loaded.EtalonProperties[key] {
+				t.Fatalf("saved Excel copy was not restored: %+v", loaded)
+			}
+			if _, err := os.Stat(filepath.Join(catalogDir, "etalon.json")); err != nil {
+				t.Fatalf("recovered internal etalon catalog was not recreated: %v", err)
+			}
+		})
+	}
+}
+
 func TestEtalonManualOnlySnapshotAndLiveWorkbookRatings(t *testing.T) {
 	dir := t.TempDir()
 	app := server.New(false)

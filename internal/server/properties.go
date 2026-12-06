@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -29,6 +30,111 @@ func (s *AppServer) propertiesDirLocked() (string, error) {
 	}
 	return filepath.Join(dir, "Ostatki2", "properties-v5"), nil
 }
+type etalonRecoveryFile struct {
+	path    string
+	date    time.Time
+	modTime time.Time
+}
+
+// recoverEtalonFromExcelLocked restores the app's frozen catalog from the
+// XLSX copies that the app already saved in its data/output folders. It never
+// scans arbitrary user folders, and it only runs when etalon.json is missing,
+// unreadable, or contains no records.
+func (s *AppServer) recoverEtalonFromExcelLocked(propertiesDir string) (bool, error) {
+	dirs := []string{propertiesDir}
+	if custom := s.etalonDirSetting(); custom != "" {
+		dirs = append(dirs, custom)
+	}
+	if output, err := s.outputDirLocked("Эталон"); err == nil {
+		dirs = append(dirs, output)
+	}
+	if workingDir, err := os.Getwd(); err == nil {
+		dirs = append(dirs, workingDir)
+	}
+	if executable, err := os.Executable(); err == nil {
+		dirs = append(dirs, filepath.Dir(executable))
+	}
+	seenDirs := make(map[string]bool, len(dirs))
+	files := make([]etalonRecoveryFile, 0)
+	for _, dir := range dirs {
+		dir = filepath.Clean(dir)
+		if dir == "." || seenDirs[dir] {
+			continue
+		}
+		seenDirs[dir] = true
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasPrefix(name, "Эталон, ") || !strings.EqualFold(filepath.Ext(name), ".xlsx") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			dateText := strings.TrimSuffix(strings.TrimPrefix(name, "Эталон, "), filepath.Ext(name))
+			date, err := time.ParseInLocation("02.01.2006", dateText, time.Local)
+			if err != nil {
+				date = info.ModTime()
+			}
+			files = append(files, etalonRecoveryFile{path: filepath.Join(dir, name), date: date, modTime: info.ModTime()})
+		}
+	}
+	if len(files) == 0 {
+		return false, nil
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].date.Equal(files[j].date) {
+			return files[i].modTime.After(files[j].modTime)
+		}
+		return files[i].date.After(files[j].date)
+	})
+	var lastErr error
+	for _, candidate := range files {
+		raw, err := os.ReadFile(candidate.path)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		legacy, err := xlsx.IsLegacyPropertiesXLSX(raw)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if legacy {
+			lastErr = fmt.Errorf("%s: в старом файле нет столбцов «Рейтинг» и «Остаток»", filepath.Base(candidate.path))
+			continue
+		}
+		records, err := xlsx.ParseNomenclatureXLSX(raw)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if len(records) == 0 {
+			lastErr = fmt.Errorf("%s: в эталоне нет номенклатуры", filepath.Base(candidate.path))
+			continue
+		}
+		catalog := model.NomenclatureCatalog{
+			FileName:     filepath.Base(candidate.path),
+			SavedAt:      candidate.date.Format(time.RFC3339),
+			Version:      2,
+			Properties:   make(map[string]bool, len(records)),
+			Nomenclature: records,
+		}
+		for key, record := range records {
+			catalog.Properties[key] = record.Checked
+		}
+		if err := s.commitEtalonLocked(propertiesDir, catalog); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("не удалось восстановить эталон из сохранённых Excel-копий: %w", lastErr)
+}
+
 func (s *AppServer) loadPropertiesLocked(latest string) error {
 	if !s.propertiesLoaded {
 		s.properties = make(map[string]bool)
@@ -71,23 +177,38 @@ func (s *AppServer) loadPropertiesLocked(latest string) error {
 				s.propertiesFileName = "properties.json"
 			}
 		}
-		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(latest), "etalon.json")); err == nil {
-			catalog, err := xlsx.DecodeNomenclatureCatalog(raw)
-			if err != nil {
-				return fmt.Errorf("эталон повреждён: %w", err)
-			}
-			s.etalon = catalog.Nomenclature
-			s.etalonSource = catalog.FileName
-			s.etalonSavedAt = catalog.SavedAt
-			s.etalonStoredAt = catalog.StoredAt
-			if s.etalonStoredAt == "" {
-				s.etalonStoredAt = catalog.SavedAt
-				if info, err := os.Stat(filepath.Join(filepath.Dir(latest), "etalon.json")); err == nil {
-					s.etalonStoredAt = info.ModTime().Format(time.RFC3339)
+		etalonPath := filepath.Join(filepath.Dir(latest), "etalon.json")
+		var etalonReadErr error
+		if raw, err := os.ReadFile(etalonPath); err == nil {
+			catalog, decodeErr := xlsx.DecodeNomenclatureCatalog(raw)
+			if decodeErr != nil {
+				etalonReadErr = fmt.Errorf("эталон повреждён: %w", decodeErr)
+			} else if len(catalog.Nomenclature) > 0 {
+				s.etalon = catalog.Nomenclature
+				s.etalonSource = catalog.FileName
+				s.etalonSavedAt = catalog.SavedAt
+				s.etalonStoredAt = catalog.StoredAt
+				if s.etalonStoredAt == "" {
+					s.etalonStoredAt = catalog.SavedAt
+					if info, err := os.Stat(etalonPath); err == nil {
+						s.etalonStoredAt = info.ModTime().Format(time.RFC3339)
+					}
 				}
 			}
 		} else if !os.IsNotExist(err) {
-			return err
+			etalonReadErr = err
+		}
+		if len(s.etalon) == 0 {
+			recovered, recoverErr := s.recoverEtalonFromExcelLocked(filepath.Dir(latest))
+			if recoverErr != nil {
+				if etalonReadErr != nil {
+					return fmt.Errorf("%v; %w", etalonReadErr, recoverErr)
+				}
+				return recoverErr
+			}
+			if !recovered && etalonReadErr != nil {
+				return etalonReadErr
+			}
 		}
 		if s.properties == nil {
 			s.properties = make(map[string]bool)
