@@ -205,6 +205,9 @@ func (s *AppServer) handleImportEtalon(w http.ResponseWriter, r *http.Request) {
 		for key, v := range catalog.Nomenclature {
 			catalog.Properties[key] = v.Checked
 		}
+		// В Excel-файле дата эталона не хранится — берём её из имени
+		// «Эталон, ДД.ММ.ГГГГ.xlsx», иначе выгрузка теряла исходную дату.
+		catalog.SavedAt = etalonDateFromFileName(header.Filename)
 	}
 	if err != nil {
 		writeError(w, 400, err.Error())
@@ -293,6 +296,17 @@ func (s *AppServer) handleExportEtalon(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", `attachment; filename="Etalon.xlsx"; filename*=UTF-8''`+url.PathEscape(name))
 	_, _ = w.Write(raw)
+}
+
+// etalonDateFromFileName возвращает дату из имени «Эталон, ДД.ММ.ГГГГ.xlsx».
+func etalonDateFromFileName(name string) string {
+	base := strings.TrimSuffix(filepath.Base(name), filepath.Ext(name))
+	base = strings.TrimSpace(strings.TrimPrefix(base, "Эталон,"))
+	date, err := time.ParseInLocation("02.01.2006", strings.TrimSpace(base), time.Local)
+	if err != nil {
+		return ""
+	}
+	return date.Format(time.RFC3339)
 }
 
 // Keep the snapshot's original date on export, including after restart.

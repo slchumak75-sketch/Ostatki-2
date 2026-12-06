@@ -65,6 +65,13 @@ func (s *AppServer) recoverEtalonLocked(propertiesDir string) (bool, error) {
 	}
 	internalJSONPath, _ := filepath.Abs(filepath.Join(propertiesDir, "etalon.json"))
 	var lastErr error
+	// Проблемы найденных, но непригодных копий не должны отменять уже успешную
+	// загрузку или импорт: битый старый файл в папке загрузок блокировал запуск.
+	var problems []string
+	rememberProblem := func(err error) {
+		lastErr = err
+		problems = append(problems, err.Error())
+	}
 	for _, dir := range searchDirs {
 		candidatePath := filepath.Join(dir, "etalon.json")
 		absolutePath, _ := filepath.Abs(candidatePath)
@@ -76,16 +83,16 @@ func (s *AppServer) recoverEtalonLocked(propertiesDir string) (bool, error) {
 			continue
 		}
 		if err != nil {
-			lastErr = err
+			rememberProblem(err)
 			continue
 		}
 		catalog, err := xlsx.DecodeNomenclatureCatalog(raw)
 		if err != nil {
-			lastErr = fmt.Errorf("%s: %w", candidatePath, err)
+			rememberProblem(fmt.Errorf("%s: %w", candidatePath, err))
 			continue
 		}
 		if len(catalog.Nomenclature) == 0 {
-			lastErr = fmt.Errorf("%s: каталог эталона пуст", candidatePath)
+			rememberProblem(fmt.Errorf("%s: каталог эталона пуст", candidatePath))
 			continue
 		}
 		if catalog.FileName == "" {
@@ -139,25 +146,26 @@ func (s *AppServer) recoverEtalonLocked(propertiesDir string) (bool, error) {
 	for _, candidate := range files {
 		raw, err := os.ReadFile(candidate.path)
 		if err != nil {
-			lastErr = err
+			rememberProblem(err)
 			continue
 		}
 		legacy, err := xlsx.IsLegacyPropertiesXLSX(raw)
 		if err != nil {
-			lastErr = err
+			rememberProblem(fmt.Errorf("%s: %w", filepath.Base(candidate.path), err))
 			continue
 		}
 		if legacy {
-			lastErr = fmt.Errorf("%s: в старом файле нет столбцов «Рейтинг» и «Остаток»", filepath.Base(candidate.path))
+			// Пятиколоночная копия эталоном не является; её пропуск не должен
+			// выглядеть как ошибка восстановления.
 			continue
 		}
 		records, err := xlsx.ParseNomenclatureXLSX(raw)
 		if err != nil {
-			lastErr = err
+			rememberProblem(fmt.Errorf("%s: %w", filepath.Base(candidate.path), err))
 			continue
 		}
 		if len(records) == 0 {
-			lastErr = fmt.Errorf("%s: в эталоне нет номенклатуры", filepath.Base(candidate.path))
+			rememberProblem(fmt.Errorf("%s: в эталоне нет номенклатуры", filepath.Base(candidate.path)))
 			continue
 		}
 		catalog := model.NomenclatureCatalog{
@@ -175,7 +183,12 @@ func (s *AppServer) recoverEtalonLocked(propertiesDir string) (bool, error) {
 		}
 		return true, nil
 	}
-	return false, fmt.Errorf("не удалось восстановить эталон из сохранённых Excel-копий: %w", lastErr)
+	if len(problems) == 0 {
+		// Совсем нет пригодных копий — это не ошибка, а обычное состояние
+		// первого запуска: интерфейс покажет «Эталон не загружен».
+		return false, nil
+	}
+	return false, fmt.Errorf("не удалось восстановить эталон из сохранённых файлов: %s", strings.Join(problems, "; "))
 }
 
 func (s *AppServer) loadPropertiesLocked(latest string) error {
@@ -199,25 +212,30 @@ func (s *AppServer) loadPropertiesLocked(latest string) error {
 			return fmt.Errorf("не удалось прочитать свойства: %w", err)
 		}
 		if err == nil {
-			catalog, err := xlsx.DecodeNomenclatureCatalog(raw)
-			if err != nil {
-				return fmt.Errorf("файл свойств повреждён: %w", err)
-			}
-			s.properties = catalog.Properties
-			s.markStocks = catalog.MarkStocks
-			if s.markStocks == nil {
-				s.markStocks = make(map[string]float64)
-			}
-			s.nomenclature = catalog.Nomenclature
-			s.propertiesSavedAt = catalog.SavedAt
-			if s.propertiesSavedAt == "" {
-				if info, err := os.Stat(loadedPath); err == nil {
-					s.propertiesSavedAt = info.ModTime().Format(time.RFC3339)
+			// Повреждённый файл рабочих свойств раньше блокировал и запуск, и
+			// импорт эталона: любая загрузка отвечала «файл свойств повреждён».
+			// Явное восстановление возможно через ZIP-восстановление или
+			// .bak; сейчас программа стартует без рабочих отметок.
+			catalog, decodeErr := xlsx.DecodeNomenclatureCatalog(raw)
+			if decodeErr != nil {
+				fmt.Fprintf(os.Stderr, "Файл свойств не прочитан (%s): %v\n", loadedPath, decodeErr)
+			} else {
+				s.properties = catalog.Properties
+				s.markStocks = catalog.MarkStocks
+				if s.markStocks == nil {
+					s.markStocks = make(map[string]float64)
 				}
-			}
-			s.propertiesFileName = catalog.FileName
-			if s.propertiesFileName == "" {
-				s.propertiesFileName = "properties.json"
+				s.nomenclature = catalog.Nomenclature
+				s.propertiesSavedAt = catalog.SavedAt
+				if s.propertiesSavedAt == "" {
+					if info, err := os.Stat(loadedPath); err == nil {
+						s.propertiesSavedAt = info.ModTime().Format(time.RFC3339)
+					}
+				}
+				s.propertiesFileName = catalog.FileName
+				if s.propertiesFileName == "" {
+					s.propertiesFileName = "properties.json"
+				}
 			}
 		}
 		etalonPath := filepath.Join(filepath.Dir(latest), "etalon.json")
@@ -242,15 +260,17 @@ func (s *AppServer) loadPropertiesLocked(latest string) error {
 			etalonReadErr = err
 		}
 		if len(s.etalon) == 0 {
-			recovered, recoverErr := s.recoverEtalonLocked(filepath.Dir(latest))
-			if recoverErr != nil {
+			// Повреждённый внутренний etalon.json раньше делал запуск и импорт
+			// невозможными: любая загрузка эталона возвращала ошибку чтения
+			// старого файла. Теперь это состояние без эталона, а пригодная
+			// копия (JSON или Excel) по-прежнему восстанавливается.
+			if recovered, recoverErr := s.recoverEtalonLocked(filepath.Dir(latest)); recoverErr != nil {
+				fmt.Fprintf(os.Stderr, "Эталон не восстановлен: %v\n", recoverErr)
 				if etalonReadErr != nil {
-					return fmt.Errorf("%v; %w", etalonReadErr, recoverErr)
+					fmt.Fprintf(os.Stderr, "Эталон не прочитан: %v\n", etalonReadErr)
 				}
-				return recoverErr
-			}
-			if !recovered && etalonReadErr != nil {
-				return etalonReadErr
+			} else if !recovered && etalonReadErr != nil {
+				fmt.Fprintf(os.Stderr, "Эталон не прочитан: %v\n", etalonReadErr)
 			}
 		}
 		if s.properties == nil {
