@@ -543,3 +543,187 @@ func assertSameWorkbookComparison(t *testing.T, app *server.AppServer) {
 		t.Fatalf("identical workbook has %d differences", result.Count)
 	}
 }
+
+// Репозиторные файлы эталона — тот самый случай пользователя: настоящий
+// etalon.json (33 213 позиций) и «Эталон, 30.11.2026.xlsx» с 33 214 строками.
+func repositoryEtalonFiles(t *testing.T) (jsonPath, excelPath string, jsonRaw, excelRaw []byte) {
+	t.Helper()
+	root := filepath.Join("..", "..")
+	jsonPath = filepath.Join(root, "etalon.json")
+	excelPath = filepath.Join(root, "Эталон, 30.11.2026.xlsx")
+	var err error
+	if jsonRaw, err = os.ReadFile(jsonPath); err != nil {
+		t.Fatalf("нет репозиторного etalon.json: %v", err)
+	}
+	if excelRaw, err = os.ReadFile(excelPath); err != nil {
+		t.Fatalf("нет репозиторного «Эталон, 30.11.2026.xlsx»: %v", err)
+	}
+	return jsonPath, excelPath, jsonRaw, excelRaw
+}
+
+func assertRepositoryEtalonImported(t *testing.T, rec *httptest.ResponseRecorder, want int) map[string]any {
+	t.Helper()
+	if rec.Code != 200 {
+		t.Fatalf("импорт эталона: %d %s", rec.Code, rec.Body.String())
+	}
+	var result map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, _ := result["etalonLoaded"].(bool); !loaded {
+		t.Fatal("эталон не отмечен загруженным")
+	}
+	if got, _ := result["imported"].(float64); int(got) != want {
+		t.Fatalf("импортировано %v позиций, ожидалось %d", result["imported"], want)
+	}
+	return result
+}
+
+func TestRepositoryEtalonJSONImports(t *testing.T) {
+	_, _, jsonRaw, _ := repositoryEtalonFiles(t)
+	dir := t.TempDir()
+	app := server.New(false)
+	app.SetSaveDir(dir)
+	assertRepositoryEtalonImported(t, etalonUpload(t, app, "/api/etalon/import", "etalon.json", jsonRaw), 33213)
+	if _, err := os.Stat(filepath.Join(dir, "Свойства Номенклатуры", "etalon.json")); err != nil {
+		t.Fatalf("импортированный эталон не записан: %v", err)
+	}
+}
+
+func TestRepositoryEtalonExcelImports(t *testing.T) {
+	_, _, _, excelRaw := repositoryEtalonFiles(t)
+	dir := t.TempDir()
+	app := server.New(false)
+	app.SetSaveDir(dir)
+	result := assertRepositoryEtalonImported(t, etalonUpload(t, app, "/api/etalon/import", "Эталон, 30.11.2026.xlsx", excelRaw), 33213)
+	// Дата эталона из имени файла должна сохраниться: от неё зависит имя выгрузки.
+	if got := fmt.Sprint(result["fileName"]); got != "Эталон, 30.11.2026.xlsx" {
+		t.Fatalf("дата эталона потеряна после импорта Excel: %q", got)
+	}
+}
+
+// Регрессия: пятиколоночная копия «Эталон, ДД.ММ.ГГГГ.xlsx» в папке загрузок
+// обрывала запуск и КАЖДЫЙ импорт — восстановление возвращало ошибку чтения
+// старой копии, хотя пригодный файл лежал рядом.
+func TestLegacyEtalonCopyDoesNotBlockStartupOrImport(t *testing.T) {
+	_, _, jsonRaw, _ := repositoryEtalonFiles(t)
+	dir := t.TempDir()
+	app := server.New(false)
+	app.SetSaveDir(dir)
+	backupDir := filepath.Join(dir, "Эталон")
+	if err := os.MkdirAll(backupDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacyRaw := legacyPropertiesXLSX(t)
+	if err := os.WriteFile(filepath.Join(backupDir, "Эталон, 31.12.2026.xlsx"), legacyRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	status := etalonRequest(t, app, http.MethodGet, "/api/properties", nil)
+	var loaded struct {
+		EtalonLoaded bool `json:"etalonLoaded"`
+	}
+	if err := json.Unmarshal(status.Body.Bytes(), &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.EtalonLoaded {
+		t.Fatal("пятиколоночная копия не должна считаться эталоном")
+	}
+	assertRepositoryEtalonImported(t, etalonUpload(t, app, "/api/etalon/import", "etalon.json", jsonRaw), 33213)
+}
+
+// Регрессия: повреждённый внутренний etalon.json (например, обрезанная копия)
+// возвращал 500 на /api/properties и на импорт пригодного файла. Теперь это
+// состояние «эталон не загружен», а импорт работает и заменяет файл.
+func TestDamagedInternalEtalonDoesNotBlockImport(t *testing.T) {
+	_, _, jsonRaw, _ := repositoryEtalonFiles(t)
+	dir := t.TempDir()
+	catalogDir := filepath.Join(dir, "Свойства Номенклатуры")
+	if err := os.MkdirAll(catalogDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	damaged := jsonRaw[:len(jsonRaw)/2]
+	if err := os.WriteFile(filepath.Join(catalogDir, "etalon.json"), damaged, 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := server.New(false)
+	app.SetSaveDir(dir)
+
+	status := etalonRequest(t, app, http.MethodGet, "/api/properties", nil)
+	var loaded struct {
+		EtalonLoaded bool `json:"etalonLoaded"`
+	}
+	if err := json.Unmarshal(status.Body.Bytes(), &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.EtalonLoaded {
+		t.Fatal("повреждённый эталон не должен считаться загруженным")
+	}
+	assertRepositoryEtalonImported(t, etalonUpload(t, app, "/api/etalon/import", "etalon.json", jsonRaw), 33213)
+	restored, err := os.ReadFile(filepath.Join(catalogDir, "etalon.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(restored, damaged) {
+		t.Fatal("повреждённый etalon.json не заменён импортированным")
+	}
+}
+
+// legacyPropertiesXLSX собирает старый пятиколоночный файл
+// (Склад | Артикул | Группа | Номенклатура | +) — как эталоны до Варианта 5.
+func legacyPropertiesXLSX(t *testing.T) []byte {
+	t.Helper()
+	cell := func(ref, text string) string {
+		return `<c r="` + ref + `" t="inlineStr"><is><t xml:space="preserve">` + text + `</t></is></c>`
+	}
+	head := []string{"Склад", "Артикул", "Группа", "Номенклатура", "+"}
+	row1 := `<row r="1">`
+	row2 := `<row r="2">`
+	for i, h := range head {
+		col := xlsx.ColIndexToLetters(i + 1)
+		row1 += cell(col+"1", h)
+		row2 += cell(col+"2", []string{"Склад", "LEGACY-1", "Группа", "Старый товар", "1"}[i])
+	}
+	row1 += `</row>`
+	row2 += `</row>`
+	parts := map[string]string{
+		"[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`,
+		"_rels/.rels":        `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+		"xl/workbook.xml":    `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Номенклатура" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+		"xl/_rels/workbook.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+		"xl/worksheets/sheet1.xml": `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` + row1 + row2 + `</sheetData></worksheet>`,
+	}
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for name, data := range parts {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// Регрессия: повреждённый properties.json (обрезанная запись) блокировал
+// загрузку — и /api/properties, и импорт эталона возвращали 500.
+func TestDamagedPropertiesFileDoesNotBlockEtalonImport(t *testing.T) {
+	_, _, jsonRaw, _ := repositoryEtalonFiles(t)
+	dir := t.TempDir()
+	catalogDir := filepath.Join(dir, "Свойства Номенклатуры")
+	if err := os.MkdirAll(catalogDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(catalogDir, "properties.json"), []byte(`{"version":2,"properti`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := server.New(false)
+	app.SetSaveDir(dir)
+	etalonRequest(t, app, http.MethodGet, "/api/properties", nil)
+	assertRepositoryEtalonImported(t, etalonUpload(t, app, "/api/etalon/import", "etalon.json", jsonRaw), 33213)
+}
