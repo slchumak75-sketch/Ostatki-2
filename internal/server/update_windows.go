@@ -16,8 +16,10 @@ import (
 // и запускает программу снова.
 // Б87: помощник — ВИДИМОЕ окно «Обновление программы» с шагами на экране
 // (раньше был скрытым: при сбое пользователь видел только закрывшуюся
-// программу и старую версию при запуске). При неудаче окно не закрывается,
-// а показывает причину; успех/неудача пишутся и в журнал
+// программу и старую версию при запуске). Перед заменой он ждёт завершения
+// всех процессов именно этой программы, сначала подготавливает временную
+// копию в папке назначения и только затем атомарно заменяет EXE. При неудаче
+// окно показывает причину; успех/неудача пишутся и в журнал
 // %TEMP%\ostatki_update.log, при неудаче — ещё заметка на рабочий стол.
 // Скрипт пишется с UTF-8 BOM, иначе PowerShell 5.1 читает его как ANSI
 // и русские строки превращаются в «кракозябры».
@@ -32,9 +34,15 @@ func stageSelfUpdate(srcPath, exePath string, pid int) error {
 		fmt.Sprintf("$targetPid = %d", pid),
 		"$src = " + psQuote(srcPath),
 		"$dst = " + psQuote(exePath),
+		"$stage = $dst + '.update-' + $targetPid + '.tmp'",
 		"$log = Join-Path $env:TEMP 'ostatki_update.log'",
 		"function Note($t) { try { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $t) -Encoding UTF8 } catch {} }",
-		"function Fail($t) { Note ('FAIL: ' + $t); Write-Host ''; Write-Host ('Обновление не удалось: ' + $t) -ForegroundColor Red; Write-Host 'Что делать: закройте все окна программы и запустите её снова, затем повторите обновление тем же файлом. Если не поможет — пришлите скриншот этого окна.'; try { Set-Content -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Обновление программы не удалось.txt') -Value ('Обновление программы «Остатки 2» не удалось: ' + $t + '. Подробности: %TEMP%\\ostatki_update.log') -Encoding UTF8 } catch {}; Read-Host 'Нажмите Enter, чтобы закрыть это окно'; Remove-Item -LiteralPath $PSCommandPath -Force; exit 1 }",
+		"$updateMutex = New-Object System.Threading.Mutex($false, 'Local\\Ostatki2Update')",
+		"$ownsUpdateMutex = $false",
+		"try { $ownsUpdateMutex = $updateMutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $ownsUpdateMutex = $true }",
+		"if (-not $ownsUpdateMutex) { Note 'another updater is already running'; Write-Host 'Уже выполняется другое обновление программы. Не запускайте второе окно; дождитесь завершения первого.' -ForegroundColor Yellow; Read-Host 'Нажмите Enter, чтобы закрыть это окно'; exit 0 }",
+		"function Get-TargetProcesses { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -and [String]::Equals([IO.Path]::GetFullPath($_.Path), [IO.Path]::GetFullPath($dst), [StringComparison]::OrdinalIgnoreCase) } catch { $false } }) }",
+		"function Fail($t) { Note ('FAIL: ' + $t); try { Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue } catch {}; Write-Host ''; Write-Host ('Обновление не удалось: ' + $t) -ForegroundColor Red; Write-Host 'Что делать: закройте все окна программы и запустите её снова, затем повторите обновление тем же файлом. Если не поможет — пришлите файл %TEMP%\\ostatki_update.log.'; try { Set-Content -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Обновление программы не удалось.txt') -Value ('Обновление программы «Остатки 2» не удалось: ' + $t + '. Подробности: %TEMP%\\ostatki_update.log') -Encoding UTF8 } catch {}; Read-Host 'Нажмите Enter, чтобы закрыть это окно'; Remove-Item -LiteralPath $PSCommandPath -Force; exit 1 }",
 		"Write-Host 'Программа обновляется…' -ForegroundColor Cyan",
 		"Write-Host ''",
 		"Write-Host ('Файл новой версии: ' + $src)",
@@ -42,15 +50,30 @@ func stageSelfUpdate(srcPath, exePath string, pid int) error {
 		"Write-Host ''",
 		"Note ('update start: ' + $src + ' -> ' + $dst)",
 		"if (-not (Test-Path -LiteralPath $src)) { Fail 'файл новой версии не найден (возможно, его удалили или переместили из Загрузок)' }",
-		"Write-Host 'Шаг 1 из 3. Закрываем программу… (окно программы закроется само)'",
-		"try { Wait-Process -Id $targetPid -Timeout 120 } catch {}",
-		"Start-Sleep -Milliseconds 500",
-		"Write-Host 'Шаг 2 из 3. Ставим новую версию…'",
-		"$ok = $false",
-		"for ($i = 0; $i -lt 45 -and -not $ok; $i++) {",
-		"  try { Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop; $ok = $true } catch { Start-Sleep -Seconds 1 }",
+		"Write-Host 'Шаг 1 из 3. Закрываем программу и другие её окна…'",
+		"try { Wait-Process -Id $targetPid -Timeout 120 -ErrorAction Stop; Note 'updating process exited' } catch { Note ('updating process wait: ' + $_.Exception.Message) }",
+		"$waitUntil = (Get-Date).AddSeconds(120)",
+		"$running = @(Get-TargetProcesses)",
+		"while ($running.Count -gt 0 -and (Get-Date) -lt $waitUntil) {",
+		"  Note ('waiting for app PID(s): ' + (($running | ForEach-Object { $_.Id }) -join ','))",
+		"  Start-Sleep -Seconds 2",
+		"  $running = @(Get-TargetProcesses)",
 		"}",
-		"if (-not $ok) { Fail 'не удалось заменить файл программы: он занят, либо нет прав на запись в папку программы. Если программа установлена в Program Files, переустановите её установщиком Setup новой версии — он ставит программу в папку пользователя, и обновления заработают' }",
+		"if ($running.Count -gt 0) { Fail ('ещё запущены окна программы, PID: ' + (($running | ForEach-Object { $_.Id }) -join ', ') + '. Закройте все окна программы и повторите обновление') }",
+		"Start-Sleep -Milliseconds 500",
+		"Write-Host 'Шаг 2 из 3. Проверяем и устанавливаем новую версию…'",
+		"try {",
+		"  Remove-Item -LiteralPath $stage -Force -ErrorAction SilentlyContinue",
+		"  Copy-Item -LiteralPath $src -Destination $stage -Force -ErrorAction Stop",
+		"  if ((Get-Item -LiteralPath $stage).Length -ne (Get-Item -LiteralPath $src).Length) { Fail 'временная копия новой версии записалась не полностью' }",
+		"  Note ('staged new EXE: ' + (Get-Item -LiteralPath $stage).Length + ' bytes')",
+		"} catch { Fail ('не удалось подготовить новую версию рядом с программой: ' + $_.Exception.Message + '. Проверьте права на папку назначения и свободное место') }",
+		"$ok = $false",
+		"$lastReplaceError = ''",
+		"for ($i = 0; $i -lt 120 -and -not $ok; $i++) {",
+		"  try { Move-Item -LiteralPath $stage -Destination $dst -Force -ErrorAction Stop; $ok = $true } catch { $lastReplaceError = $_.Exception.Message; if (($i % 5) -eq 0) { Note ('replace retry ' + $i + ': ' + $lastReplaceError) }; Start-Sleep -Seconds 1 }",
+		"}",
+		"if (-not $ok) { $running = @(Get-TargetProcesses); $pids = ($running | ForEach-Object { $_.Id }) -join ', '; $detail = 'Windows не разрешила заменить EXE: ' + $lastReplaceError; if ($pids) { $detail += '. Программа всё ещё запущена, PID: ' + $pids }; Fail ($detail + '. Закройте все окна программы; если она в Program Files — установите версию через Setup') }",
 		"if ((Get-Item -LiteralPath $dst).Length -ne (Get-Item -LiteralPath $src).Length) { Fail 'новый файл записался не полностью' }",
 		"Note 'replaced OK'",
 		"Write-Host 'Шаг 3 из 3. Запускаем новую версию…'",
