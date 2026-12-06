@@ -57,6 +57,54 @@ func etalonReport(t *testing.T, app *server.AppServer) *model.CalculationReport 
 	return env.Report
 }
 
+func TestStartupRecoversEtalonFromRepositoryJSONCopy(t *testing.T) {
+	dir := t.TempDir()
+	app := server.New(false)
+	app.SetSaveDir(dir)
+	key := xlsx.NomenclaturePropertyKey("SKU-JSON", "", "JSON item", "Warehouse")
+	record := model.NomenclatureRecord{Warehouse: "Warehouse", SKU: "SKU-JSON", Name: "JSON item", Checked: true, Rating: 2, Stock: 4}
+	catalog := model.NomenclatureCatalog{
+		FileName:     "Эталон.json",
+		SavedAt:      "2026-11-30T12:00:00Z",
+		Version:      2,
+		Properties:   map[string]bool{key: true},
+		Nomenclature: map[string]model.NomenclatureRecord{key: record},
+	}
+	backupDir := filepath.Join(dir, "shared-etalon")
+	if err := os.MkdirAll(backupDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backupDir, "etalon.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := json.Marshal(map[string]string{"etalonDir": backupDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "user-settings.json"), settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	status := etalonRequest(t, app, http.MethodGet, "/api/properties", nil)
+	var loaded struct {
+		EtalonLoaded      bool            `json:"etalonLoaded"`
+		EtalonProperties map[string]bool `json:"etalonProperties"`
+	}
+	if err := json.Unmarshal(status.Body.Bytes(), &loaded); err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.EtalonLoaded || !loaded.EtalonProperties[key] {
+		t.Fatalf("repository JSON copy was not restored: %+v", loaded)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Свойства Номенклатуры", "etalon.json")); err != nil {
+		t.Fatalf("recovered internal etalon catalog was not recreated: %v", err)
+	}
+}
+
 func TestStartupRecoversEtalonFromSavedExcelCopy(t *testing.T) {
 	for _, corruptCatalog := range []bool{false, true} {
 		name := "missing catalog"
