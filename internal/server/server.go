@@ -308,31 +308,49 @@ func (s *AppServer) StartDesktopWatchdog(idleTimeout time.Duration) {
 
 func (s *AppServer) triggerShutdown() {
 	s.shutdownOnce.Do(func() {
-		s.mu.Lock()
-		if s.propertiesLoaded {
-			dir, err := s.propertiesDirLocked()
-			if err == nil {
-				_, err = s.savePropertiesLocked(dir)
-			}
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Сохранение свойств при выходе: %v\n", err)
-			}
-		}
-		// Батч-38: несохранённые правки ведомости (заказы, параметры, замены
-		// поставщиков) не должны пропадать при закрытии окна крестиком или
-		// завершении процесса: страница в этот момент уже не отвечает и
-		// клиентское сохранение (кнопка «Сохранить» в диалоге) не выполняется.
-		if s.dirtySinceSave && s.wb != nil && s.report != nil && len(s.rawXLSX) > 0 {
-			res, err := s.saveDatabaseCoreLocked()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "Автосохранение ведомости при закрытии: %v\n", err)
-			} else {
-				fmt.Fprintf(os.Stderr, "Ведомость сохранена при закрытии: %s (%s)\n", res.FileName, res.FilePath)
-			}
-		}
-		s.mu.Unlock()
-		close(s.shutdownCh)
+		s.saveOnShutdownLocked()
 	})
+	s.closeShutdownChan()
+}
+
+// saveOnShutdownLocked выполняет сохранение свойств и несохранённых правок
+// ведомости при выходе. Вызывается только один раз через shutdownOnce.
+func (s *AppServer) saveOnShutdownLocked() {
+	s.mu.Lock()
+	if s.propertiesLoaded {
+		dir, err := s.propertiesDirLocked()
+		if err == nil {
+			_, err = s.savePropertiesLocked(dir)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Сохранение свойств при выходе: %v\n", err)
+		}
+	}
+	// Батч-38: несохранённые правки ведомости (заказы, параметры, замены
+	// поставщиков) не должны пропадать при закрытии окна крестиком или
+	// завершении процесса: страница в этот момент уже не отвечает и
+	// клиентское сохранение (кнопка «Сохранить» в диалоге) не выполняется.
+	if s.dirtySinceSave && s.wb != nil && s.report != nil && len(s.rawXLSX) > 0 {
+		res, err := s.saveDatabaseCoreLocked()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Автосохранение ведомости при закрытии: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "Ведомость сохранена при закрытии: %s (%s)\n", res.FileName, res.FilePath)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// closeShutdownChan закрывает shutdownCh, чтобы main.go завершил процесс.
+// Может вызываться повторно — безопасно даже если канал уже закрыт.
+func (s *AppServer) closeShutdownChan() {
+	defer func() { _ = recover() }()
+	select {
+	case <-s.shutdownCh:
+		// уже закрыт
+	default:
+		close(s.shutdownCh)
+	}
 }
 
 // Shutdown инициирует завершение: сохранение свойств и несохранённых правок
