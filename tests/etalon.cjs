@@ -47,9 +47,11 @@ assert.equal(d.getElementById('btnAppExit').nextElementSibling.id,'btnToggleAdva
  blocked.dispatchEvent(new w.Event('change'));await tick();
  assert.equal(calls.filter(c=>c.path==='api/upload').length,0,'Unverified file still cannot reach the upload endpoint');
  const failedInput=d.getElementById('etalonFileInput');failImport=true;
- Object.defineProperty(failedInput,'files',{value:[new w.File(['bad'],'bad.xlsx')],configurable:true});failedInput.dispatchEvent(new w.Event('change'));await tick();
+ Object.defineProperty(failedInput,'files',{value:[new w.File(['bad'],'bad.xlsx')],configurable:true});failedInput.dispatchEvent(new w.Event('change'));
+ assert.match(d.getElementById('safetyStatus').textContent,/Загрузка эталона…/,'show visible progress while the selected file is importing');await tick();
  assert.ok(d.getElementById('btnUpload').classList.contains('workbook-ready') && !d.getElementById('btnUpload').disabled,'Failed import keeps buttons usable and green');
- assert.ok(d.getElementById('btnLoadSavedDb').classList.contains('workbook-ready') && !d.getElementById('btnLoadSavedDb').disabled);failImport=false;
+ assert.ok(d.getElementById('btnLoadSavedDb').classList.contains('workbook-ready') && !d.getElementById('btnLoadSavedDb').disabled);
+ assert.match(d.getElementById('safetyStatus').textContent,/Ошибка загрузки: Повреждённый эталон/,'failed reference import must show a visible diagnostic');failImport=false;
 
  for(const fn of intervals)fn();await tick();
  assert.equal(calls.filter(c=>c.path==='api/etalon/save-confirmed').length,0,'Autosave must not save a reference');
