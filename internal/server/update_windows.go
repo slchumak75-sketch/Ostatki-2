@@ -37,7 +37,7 @@ func stageSelfUpdate(srcPath, exePath string, pid int) error {
 		"$stage = $dst + '.update-' + $targetPid + '.tmp'",
 		"$log = Join-Path $env:TEMP 'ostatki_update.log'",
 		"function Note($t) { try { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $t) -Encoding UTF8 } catch {} }",
-		"$updateMutex = New-Object System.Threading.Mutex($false, 'Local\Ostatki2Update')",
+		"$updateMutex = New-Object System.Threading.Mutex($false, 'Local\\Ostatki2Update')",
 		"$ownsUpdateMutex = $false",
 		"try { $ownsUpdateMutex = $updateMutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $ownsUpdateMutex = $true }",
 		"if (-not $ownsUpdateMutex) { Note 'another updater is already running'; Write-Host 'Уже выполняется другое обновление программы. Не запускайте второе окно; дождитесь завершения первого.' -ForegroundColor Yellow; Read-Host 'Нажмите Enter, чтобы закрыть это окно'; exit 0 }",
