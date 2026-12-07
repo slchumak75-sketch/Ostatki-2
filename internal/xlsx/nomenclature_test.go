@@ -217,3 +217,51 @@ func TestGenerateNomenclatureXLSXErrorNamesRecord(t *testing.T) {
 		t.Fatalf("validation error must name the record, got %v", err)
 	}
 }
+
+// Строка без артикула и наименования не имеет идентичности: парсер должен
+// пропускать её, даже если в строке заполнены рейтинг и остаток (такие строки
+// раньше ломали импорт эталона с ошибкой «нет артикула или наименования»).
+func TestNomenclatureParseSkipsRowWithoutIdentity(t *testing.T) {
+	key := NomenclaturePropertyKey("001", "", "Товар", "Склад")
+	r := model.NomenclatureRecord{SKU: "001", Name: "Товар", Warehouse: "Склад", Checked: true, Rating: 3, Stock: 5}
+	raw, err := GenerateNomenclatureXLSX(map[string]model.NomenclatureRecord{key: r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for _, f := range zr.File {
+		data, err := readZipEntry(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Name == "xl/worksheets/sheet1.xml" {
+			data = []byte(strings.Replace(string(data), "</sheetData>",
+				`<row r="3"><c r="A3"/><c r="B3"/><c r="C3"/><c r="D3"><v>1</v></c><c r="E3" s="2"><v>2</v></c><c r="F3" s="2"><v>0</v></c></row></sheetData>`, 1))
+		}
+		w, err := zw.Create(f.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ParseNomenclatureXLSX(out.Bytes())
+	if err != nil {
+		t.Fatalf("строку без артикула и наименования нужно пропускать, а не отклонять: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("ожидалась одна валидная строка, получено %d: %+v", len(got), got)
+	}
+	if got[key] != r {
+		t.Fatalf("валидная строка искажена: got %+v want %+v", got[key], r)
+	}
+}

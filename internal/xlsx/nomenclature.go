@@ -314,18 +314,11 @@ func ParseNomenclatureXLSX(raw []byte) (map[string]model.NomenclatureRecord, err
 			r.Name = strings.TrimSpace(row.cellAt(4))
 			markCol = 5
 		}
-		if r.SKU == "" && r.Name == "" {
-			empty := true
-			for i := 1; i <= len(headers); i++ {
-				if strings.TrimSpace(row.cellAt(i)) != "" {
-					empty = false
-				}
-			}
-			if empty {
-				continue
-			}
-			return nil, fmt.Errorf("строка %d: нет артикула или наименования", row.num)
-		}
+	if r.SKU == "" && r.Name == "" {
+		// Строка без артикула и наименования не имеет идентичности —
+		// пропускаем её, даже если заполнены рейтинг и остаток.
+		continue
+	}
 		switch strings.ToLower(strings.TrimSpace(row.cellAt(markCol))) {
 		case "1", "true", "да", "+", "✓":
 			r.Checked = true

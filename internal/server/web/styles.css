@@ -1285,6 +1285,18 @@ body.col-resize-active * {
   vertical-align: middle;
 }
 .sup-swap-btn:hover { background: var(--surface-hover); color: var(--text); border-color: #4a6d8c; }
+/* Приглушённый красный «+»: поставщик в строке отличается от исходного
+   (ручная замена или восстановленная при загрузке ведомости). */
+.sup-swap-btn--overridden {
+  color: #b34040;
+  border-color: #b34040;
+  background: rgba(179, 64, 64, 0.12);
+}
+.sup-swap-btn--overridden:hover {
+  background: rgba(179, 64, 64, 0.25);
+  color: #a33232;
+  border-color: #a33232;
+}
 .supplier-swap-popover {
   position: fixed;
   z-index: 160;

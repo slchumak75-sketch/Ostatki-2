@@ -2,9 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+
 	"github.com/slchumak75-sketch/Ostatki-2/internal/forecast"
 	"github.com/slchumak75-sketch/Ostatki-2/internal/model"
-	"net/http"
 )
 
 type supplierSubstitution struct {
@@ -137,6 +140,12 @@ func (s *AppServer) handleActionHistory(w http.ResponseWriter, r *http.Request) 
 	s.selectedSuppliers = map[string]bool{}
 	for _, supplier := range snap.Suppliers {
 		s.selectedSuppliers[supplier] = true
+	}
+	// Подмены из восстановленного состояния переносим в постоянное хранилище.
+	if dir, derr := s.propertiesDirLocked(); derr == nil {
+		if perr := s.persistSupplierOverridesLocked(dir); perr != nil {
+			fmt.Fprintf(os.Stderr, "Подмены поставщиков при восстановлении истории: %v\n", perr)
+		}
 	}
 	s.epoch.Add(1)
 	writeJSON(w, 200, map[string]any{"state": s.buildStateEnvelopeLocked(), "properties": s.properties, "nomenclature": s.catalogLocked().Nomenclature})

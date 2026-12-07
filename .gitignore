@@ -14,3 +14,7 @@
 *.bak
 ostatki.log
 *Ведомость сохраненная*.xlsx
+
+# JS dependencies (local test tooling)
+/node_modules/
+package-lock.json
