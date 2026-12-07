@@ -292,12 +292,12 @@ func (s *AppServer) handleSaveAllSettings(w http.ResponseWriter, r *http.Request
 		s.settings.JournalDir = strings.TrimSpace(req.JournalDir)
 	}
 
+	journalDir := s.settings.JournalDir
 	s.persistUserSettingsLocked()
 	s.settingsMu.Unlock()
 
 	// Сохраняем журнал заявок в его папку, если передан и задана папка
-	if len(req.OrderJournal) > 0 && s.settings.JournalDir != "" {
-		journalDir := s.settings.JournalDir
+	if len(req.OrderJournal) > 0 && journalDir != "" {
 		if err := os.MkdirAll(journalDir, 0o755); err != nil {
 			writeError(w, 500, "Не удалось создать папку журнала: "+err.Error())
 			return
@@ -314,7 +314,7 @@ func (s *AppServer) handleSaveAllSettings(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-		writeJSON(w, 200, map[string]any{"saved": true})
+	writeJSON(w, 200, map[string]any{"saved": true})
 }
 
 // handleLoadAllSettings загружает ВСЕ настройки программы:
