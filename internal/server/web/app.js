@@ -1083,10 +1083,22 @@
     } catch (err) { failed.push('поля таблиц'); }
     // Почта (с адресами копий), «Конфигурация» (запас и пр.) и папки — на сервере.
     try { await apiPost('api/settings/save-all', {}); } catch (err) { failed.push('почту и параметры'); }
+    // Журнал заявок — сохранить в папку журнала, если задана.
+    try {
+      const paths = await apiGet('api/settings/paths');
+      const journalDir = paths.journalDir;
+      if (journalDir && state.orderJournal && state.orderJournal.size > 0) {
+        const journalObj = {};
+        for (const [row, entry] of state.orderJournal) journalObj[row] = entry;
+        // Сохраняем через сервер: сервер запишет JSON в папку журнала
+        await apiPost('api/settings/save-journal', {orderJournal: journalObj}, {unabortable:true});
+        showToast('Журнал заявок сохранён в папку журнала');
+      }
+    } catch (err) { failed.push('журнал заявок'); }
     // Ручные отметки «+» и свойства номенклатуры.
     try { await syncProperties(); } catch (err) { failed.push('отметки'); }
     if (failed.length) showToast(`Настройки сохранены не полностью (не удалось: ${failed.join(', ')})`);
-    else showToast('Настройки сохранены: поля таблиц, почта, параметры «Конфигурации», папки');
+    else showToast('Настройки сохранены: поля таблиц, почта, параметры «Конфигурации», папки, журнал');
   }
 
   function switchTabUI(tabName) {
@@ -3678,21 +3690,47 @@
       } catch(err) {showToast(`Ошибка выгрузки эталона: ${err.message}`);}
       finally {button.disabled=false;}
     });
-    // Б70: «Указать путь сохранения» — отдельные папки эталона и ведомости.
+    // Б70: «Указать путь сохранения» — папки эталона, ведомости и журнала заявок.
     el('btnSavePaths').addEventListener('click', async () => {
       el('savePathsModal').classList.remove('hidden');
       try {
         const data = await apiGet('api/settings/paths');
         el('savePathEtalon').value = data.etalonCustom ? data.etalonDir : '';
         el('savePathWorkbook').value = data.workbookCustom ? data.workbookDir : '';
+        el('savePathJournal').value = data.journalCustom ? data.journalDir : '';
         el('savePathEtalonHint').textContent = `Сейчас эталон сохраняется: ${data.etalonDir}`;
         el('savePathWorkbookHint').textContent = `Сейчас ведомости сохраняются: ${data.workbookDir}`;
+        el('savePathJournalHint').textContent = `Сейчас журнал заявок сохраняется: ${data.journalDir}`;
+        // Попробуем загрузить журнал из папки журнала, если там есть файл
+        if (data.journalDir) {
+          try {
+            const jd = await apiGet('api/settings/load-journal');
+            if (jd.found && jd.orderJournal) {
+              const mj = new Map();
+              for (const [row, entry] of Object.entries(jd.orderJournal)) mj.set(Number(row), entry);
+              const byKey = new Map();
+              for (const [row, entry] of mj) {
+                if (entry && entry.sku) {
+                  const k = entry.sku + '|' + (entry.warehouse || '');
+                  byKey.set(k, entry);
+                }
+              }
+              state.orderJournal = mj;
+              state.orderJournalByKey = byKey;
+              showToast(`Журнал заявок загружен из папки: ${mj.size} записей`);
+            }
+          } catch (_) {}
+        }
       } catch (err) { showToast(err.message); }
     });
     el('btnSavePathsOk').addEventListener('click', async () => {
       const btn = el('btnSavePathsOk'); btn.disabled = true;
       try {
-        await apiPost('api/settings/paths', {etalonDir: el('savePathEtalon').value.trim(), workbookDir: el('savePathWorkbook').value.trim()}, {unabortable:true});
+        await apiPost('api/settings/paths', {
+          etalonDir: el('savePathEtalon').value.trim(),
+          workbookDir: el('savePathWorkbook').value.trim(),
+          journalDir: el('savePathJournal').value.trim(),
+        }, {unabortable:true});
         el('savePathsModal').classList.add('hidden');
         showToast('Пути сохранения обновлены');
       } catch (err) { showToast(`Не удалось сохранить пути: ${err.message}`); }
@@ -3707,6 +3745,7 @@
     }
     el('btnPickEtalonDir').addEventListener('click', () => pickFolderInto('savePathEtalon', 'Папка сохранения эталона'));
     el('btnPickWorkbookDir').addEventListener('click', () => pickFolderInto('savePathWorkbook', 'Папка сохранения текущей ведомости'));
+    el('btnPickJournalDir').addEventListener('click', () => pickFolderInto('savePathJournal', 'Папка сохранения журнала заявок'));
     el('btnCloseSavePaths').addEventListener('click', () => el('savePathsModal').classList.add('hidden'));
     el('btnSavePathsCancel').addEventListener('click', () => el('savePathsModal').classList.add('hidden'));
 

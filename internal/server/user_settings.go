@@ -32,6 +32,7 @@ type mailSettings struct {
 type userSettings struct {
 	WorkbookDir       string              `json:"workbookDir,omitempty"`
 	EtalonDir         string              `json:"etalonDir,omitempty"`
+	JournalDir        string              `json:"journalDir,omitempty"` // Папка для сохранения журнала заявок
 	Mail              mailSettings        `json:"mail"`
 	SupplierEmails    map[string][]string `json:"supplierEmails,omitempty"`
 	LastSupplierEmail map[string]string   `json:"lastSupplierEmail,omitempty"`
@@ -128,6 +129,13 @@ func (s *AppServer) etalonDirSetting() string {
 	return strings.TrimSpace(s.settings.EtalonDir)
 }
 
+func (s *AppServer) journalDirSetting() string {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	s.loadUserSettingsLocked()
+	return strings.TrimSpace(s.settings.JournalDir)
+}
+
 func supplierEmailKey(supplier, warehouse string) string {
 	return strings.TrimSpace(supplier) + "|" + strings.TrimSpace(warehouse)
 }
@@ -145,22 +153,26 @@ func (s *AppServer) handleSavePaths(w http.ResponseWriter, r *http.Request) {
 				etalon = dir
 			}
 		}
+		journal := s.journalDirSetting()
 		writeJSON(w, 200, map[string]any{
 			"workbookDir":    workbook,
 			"etalonDir":      etalon,
+			"journalDir":     journal,
 			"workbookCustom": s.workbookDirSetting() != "",
 			"etalonCustom":   s.etalonDirSetting() != "",
+			"journalCustom":  s.journalDirSetting() != "",
 		})
 	case http.MethodPost:
 		var req struct {
 			WorkbookDir string `json:"workbookDir"`
 			EtalonDir   string `json:"etalonDir"`
+			JournalDir  string `json:"journalDir"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 			writeError(w, 400, "некорректный запрос путей сохранения")
 			return
 		}
-		for _, dir := range []string{strings.TrimSpace(req.WorkbookDir), strings.TrimSpace(req.EtalonDir)} {
+		for _, dir := range []string{strings.TrimSpace(req.WorkbookDir), strings.TrimSpace(req.EtalonDir), strings.TrimSpace(req.JournalDir)} {
 			if dir == "" {
 				continue
 			}
@@ -177,9 +189,10 @@ func (s *AppServer) handleSavePaths(w http.ResponseWriter, r *http.Request) {
 		s.loadUserSettingsLocked()
 		s.settings.WorkbookDir = strings.TrimSpace(req.WorkbookDir)
 		s.settings.EtalonDir = strings.TrimSpace(req.EtalonDir)
+		s.settings.JournalDir = strings.TrimSpace(req.JournalDir)
 		s.persistUserSettingsLocked()
 		s.settingsMu.Unlock()
-		writeJSON(w, 200, map[string]any{"workbookDir": s.SaveDir(), "etalonDir": s.etalonDirSetting(), "saved": true})
+		writeJSON(w, 200, map[string]any{"workbookDir": s.SaveDir(), "etalonDir": s.etalonDirSetting(), "journalDir": s.journalDirSetting(), "saved": true})
 	default:
 		writeError(w, 405, "требуется GET или POST")
 	}
@@ -244,6 +257,76 @@ func (s *AppServer) handleSaveAllSettings(w http.ResponseWriter, r *http.Request
 	s.persistUserSettingsLocked()
 	s.settingsMu.Unlock()
 	writeJSON(w, 200, map[string]any{"saved": true})
+}
+
+// handleSaveJournal сохраняет журнал заявок (orderJournal) в JSON-файл
+// в папке, указанной в настройках путей сохранения (JournalDir).
+func (s *AppServer) handleSaveJournal(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "требуется POST")
+		return
+	}
+	var req struct {
+		OrderJournal map[int]model.OrderJournalEntry `json:"orderJournal"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, 400, "некорректный запрос сохранения журнала")
+		return
+	}
+	s.settingsMu.Lock()
+	s.loadUserSettingsLocked()
+	journalDir := strings.TrimSpace(s.settings.JournalDir)
+	s.settingsMu.Unlock()
+	if journalDir == "" {
+		writeError(w, 400, "Папка журнала не задана. Укажите её в «Пути сохранения».")
+		return
+	}
+	if err := os.MkdirAll(journalDir, 0o755); err != nil {
+		writeError(w, 500, "Не удалось создать папку журнала: "+err.Error())
+		return
+	}
+	path := filepath.Join(journalDir, "order-journal.json")
+	raw, err := json.MarshalIndent(map[string]any{"orderJournal": req.OrderJournal}, "", "  ")
+	if err != nil {
+		writeError(w, 500, "Ошибка формирования журнала: "+err.Error())
+		return
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		writeError(w, 500, "Не удалось записать журнал: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"saved": true, "path": path})
+}
+
+// handleLoadJournal загружает журнал заявок из JSON-файла в папке,
+// указанной в настройках путей сохранения (JournalDir).
+func (s *AppServer) handleLoadJournal(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeError(w, 405, "требуется GET или POST")
+		return
+	}
+	s.settingsMu.Lock()
+	s.loadUserSettingsLocked()
+	journalDir := strings.TrimSpace(s.settings.JournalDir)
+	s.settingsMu.Unlock()
+	if journalDir == "" {
+		writeJSON(w, 200, map[string]any{"orderJournal": nil, "found": false})
+		return
+	}
+	path := filepath.Join(journalDir, "order-journal.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"orderJournal": nil, "found": false})
+		return
+	}
+	var data struct {
+		OrderJournal map[int]model.OrderJournalEntry `json:"orderJournal"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		writeError(w, 400, "файл журнала повреждён: "+err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"orderJournal": data.OrderJournal, "found": true, "path": path})
 }
 
 func (s *AppServer) handleSupplierEmails(w http.ResponseWriter, r *http.Request) {
