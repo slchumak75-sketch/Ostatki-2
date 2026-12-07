@@ -411,7 +411,7 @@ jobs:
           if-no-files-found: error
 
       - name: Публикация релиза GitHub «Вариант 7»
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/variant-')) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -434,6 +434,9 @@ jobs:
       matrix:
         include:
           - { suffix: "7.50", theme: islands,  design: "острова+" }
+          - { suffix: "7.54", theme: islands,  design: "острова+" }
+          - { suffix: "7.55", theme: islands,  design: "острова+" }
+          - { suffix: "7.56", theme: islands,  design: "острова+" }
 
     steps:
       - name: Клонирование репозитория
@@ -487,7 +490,7 @@ jobs:
           ls -l dist
 
       - name: Публикация релиза GitHub «Вариант ${{ matrix.suffix }}»
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/variant-')) && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
