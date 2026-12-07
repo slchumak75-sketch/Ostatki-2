@@ -256,6 +256,20 @@ type CalculationReport struct {
 	Items                 []CalculatedItem   `json:"items"`
 }
 
+// OrderJournalEntry хранит историю заказов одной номенклатуры в журнале заявок.
+// Птичка (arrived=true) означает, что заказ прибыл на склад (остаток увеличился).
+// Число (orderCount) — сколько раз товар оформляли в заказ, но он не пришёл.
+type OrderJournalEntry struct {
+	SKU              string `json:"sku"`
+	Name             string `json:"name"`
+	Warehouse        string `json:"warehouse"`
+	OrderCount       int    `json:"orderCount"`       // сколько раз оформляли в заказ (неприбыло)
+	ArrivedCount     int    `json:"arrivedCount"`     // сколько раз прибыло на склад
+	LastOrderDate    string `json:"lastOrderDate"`    // дата последнего заказа
+	LastArrivalDate  string `json:"lastArrivalDate"`  // дата последнего прихода
+	Status           string `json:"status"`           // "arrived" или "pending"
+}
+
 // SavedUIState хранит полное состояние пользовательского интерфейса сборки «Вариант 4»
 // для 100%-го восстановления при загрузке сохранённой базы.
 type SavedUIState struct {
@@ -265,6 +279,7 @@ type SavedUIState struct {
 	AutoFilledQuantities   map[int]int         `json:"autoFilledQuantities,omitempty"`
 	FilledOrderScopes      []string            `json:"filledOrderScopes,omitempty"`
 	OrderTransferRows      []int               `json:"orderTransferRows,omitempty"`
+	OrderJournal           map[int]OrderJournalEntry `json:"orderJournal,omitempty"`
 	HighlightedOrderRows   []int               `json:"highlightedOrderRows,omitempty"`
 	ShowAllItems           bool                `json:"showAllItems"`
 	StaryoMode             bool                `json:"staryoMode"`

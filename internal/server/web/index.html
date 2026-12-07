@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Заказ — Вариант 7.50 • Управление закупками • Рейтинг • SBA</title>
+  <title>Заказ — Вариант 7.53 • Управление закупками • Рейтинг • SBA</title>
   <link rel="icon" type="image/png" href="app-icon.png?v=8" />
-  <link rel="stylesheet" href="styles.css?v=4.29" />
+  <link rel="stylesheet" href="styles.css?v=4.30" />
 </head>
 <body>
   <div id="dropOverlay" class="drop-overlay hidden">
@@ -32,7 +32,7 @@
         <div class="brand-title-row">
           <h1>Заказ</h1>
           <span class="brand-date" id="brandCurrentDate" title="Текущая дата"></span>
-          <span class="brand-date" id="brandVersion" title="Индекс сборки">Вариант 7.50</span>
+          <span class="brand-date" id="brandVersion" title="Индекс сборки">Вариант 7.53</span>
           <span class="file-meta"><span id="fileMetaLine">Загрузка ведомости…</span><span id="safetyStatus" role="status" aria-live="polite"></span></span>
         </div>
       </div>
@@ -58,8 +58,9 @@
         </button>
         <button class="btn btn-ghost property-filter-active" id="btnSales12" type="button" aria-pressed="true">Продажи 12 мес.</button>
         <button class="btn btn-ghost property-filter-active" id="btnRelevant" type="button" aria-pressed="true">Актуально</button>
-        <button type="button" class="btn btn-beige" id="btnLoadEtalon">Загрузить эталон</button>
+        <button type="button" class="btn btn-beige" id="btnLoadJournal">Загрузить журнал</button>
         <button type="button" class="btn btn-beige" id="btnImportOrder" title="Загрузить сохранённый файл заказа и перезаписать значения в столбце «Заказ» текущей ведомости">Загрузить заказ</button>
+        <button type="button" class="btn btn-beige" id="btnExportTransferOrder" title="Выгрузить отдельный Excel-файл со строками, помеченными «преброс», независимо от поставщика">Экспорт переброс</button>
         <button type="button" class="btn btn-beige" id="btnHighlightOrder">Подсветить заказ<span class="zero-toggle" id="btnHighlightZero" role="button" aria-pressed="false" title="Дополнительно подсвечивать остатки 0 (независимо от заказа и фильтров)">0</span></button>
         <button type="button" class="btn btn-beige" id="btnOrderHint" aria-pressed="false" title="Показывать рекомендованный заказ при наведении курсора на подсвеченную ячейку">Подсказка</button>
         <button type="button" class="btn btn-beige" id="btnAppExit" title="Завершить работу: спросит про эталон, ведомость сохранится автоматически">Выход</button>
@@ -87,6 +88,7 @@
             <button type="button" class="btn btn-beige" id="btnOverstockTab" title="Открыть вкладку Неликвиды">Неликвиды <span class="tab-counter" id="cntTabOverstock">0</span></button>
           </div>
           <input type="file" id="etalonFileInput" accept=".xlsx,.json" hidden>
+          <input type="file" id="journalFileInput" accept=".json" hidden>
         </div>
         <div class="presets-bar">
           <button class="btn btn-beige" id="btnExportRadar" type="button" title="Выгрузить отобранные позиции радара неликвидов в Excel">Выгрузить неликвиды в Excel</button>
@@ -252,6 +254,9 @@
               <th data-sort="unit" data-col="unit" class="unit-col">
                 <div class="th-excel-wrap"><span class="th-excel-title">Ед.</span><button type="button" class="th-filter-btn" data-filter-col="unit" aria-label="Фильтр: Ед."></button></div>
               </th>
+              <th data-sort="journal" data-col="journal" class="journal-col" title="Журнал заявок: кружочек с птичкой — заказ прибыл на склад, цифра — сколько раз заказывали, но не пришло">
+                <div class="th-excel-wrap"><span class="th-excel-title">Журнал</span><button type="button" class="th-filter-btn" data-filter-col="journal" aria-label="Фильтр: Журнал"></button></div>
+              </th>
               <th data-sort="salesSegment" data-col="salesSegment" class="seg-col" title="Рейтинг: 5-Высокий, 4-Выше среднего, 3-Средний, 2-Ниже среднего, 1-Низкий, 0-Нет продаж (продажи отсутствуют за окно рейтинга (Конфигурация))">
                 <div class="th-excel-wrap"><span class="th-excel-title">Рейтинг</span><button type="button" class="th-filter-btn" data-filter-col="salesSegment" aria-label="Фильтр: Рейтинг"></button></div>
               </th>
@@ -283,7 +288,9 @@
         </table>
       </div>
       <div class="table-order-scrollbar" id="tableOrderScrollbar" hidden>
+        <button type="button" class="table-scroll-arrow table-scroll-arrow-up" id="tableScrollArrowUp" aria-label="Прокрутить ведомость вверх на одну страницу" title="Вверх (Page Up)">▲</button>
         <div class="table-order-scrollbar-thumb" id="tableOrderScrollbarThumb" role="scrollbar" aria-controls="tableScrollContainer" aria-orientation="vertical" aria-label="Прокрутка ведомости; двойной щелчок — к последней заполненной строке выбранного поставщика" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" tabindex="0" title="Двойной щелчок — к последней заполненной строке заказа выбранного поставщика"></div>
+        <button type="button" class="table-scroll-arrow table-scroll-arrow-down" id="tableScrollArrowDown" aria-label="Прокрутить ведомость вниз на одну страницу" title="Вниз (Page Down)">▼</button>
       </div>
       </div>
 
@@ -897,8 +904,8 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="charts.js?v=19"></script>
-  <script src="app.js?v=5.61"></script>
+  <script src="charts.js?v=20"></script>
+  <script src="app.js?v=5.62"></script>
   <script src="toolbar-layout.js?v=1"></script>
 </body>
 </html>

@@ -1285,6 +1285,18 @@ body.col-resize-active * {
   vertical-align: middle;
 }
 .sup-swap-btn:hover { background: var(--surface-hover); color: var(--text); border-color: #4a6d8c; }
+/* Приглушённый красный «+»: поставщик в строке отличается от исходного
+   (ручная замена или восстановленная при загрузке ведомости). */
+.sup-swap-btn--overridden {
+  color: #b34040;
+  border-color: #b34040;
+  background: rgba(179, 64, 64, 0.12);
+}
+.sup-swap-btn--overridden:hover {
+  background: rgba(179, 64, 64, 0.25);
+  color: #a33232;
+  border-color: #a33232;
+}
 .supplier-swap-popover {
   position: fixed;
   z-index: 160;
@@ -1514,6 +1526,15 @@ body.col-resize-active * {
   font-size: 11.5px;
 }
 
+.data-table th.journal-col,
+.data-table td.journal-cell {
+  width: 1%;
+  white-space: nowrap;
+  text-align: center;
+  padding-left: 6px !important;
+  padding-right: 6px !important;
+}
+
 .data-table th.seg-col,
 .data-table td.seg-cell {
   width: 1%;
@@ -1554,6 +1575,37 @@ body.col-resize-active * {
 .data-table td.seg-cell .seg-pill {
   cursor: pointer;
   transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+/* Журнал заявок — кружочки между Ед. и Рейтингом */
+.journal-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  line-height: 1;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  vertical-align: middle;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.journal-indicator.arrived {
+  background-color: #5fae77;
+  color: #ffffff !important;
+}
+.journal-indicator.pending {
+  background-color: #cf5f5b;
+  color: #ffffff !important;
+}
+.journal-indicator:hover {
+  transform: scale(1.16);
+  box-shadow: 0 0 0 2px var(--primary);
 }
 
 .data-table td.seg-cell:hover .seg-pill {
@@ -2519,6 +2571,31 @@ body.col-resize-active * {
 [data-theme="islands"] .table-order-scrollbar { background:#f1f5f8; border-color:#d7e0e9; }
 [data-theme="islands"] .table-order-scrollbar-thumb { background:#8196aa; }
 [data-theme="islands"] .table-order-scrollbar-thumb:hover, [data-theme="islands"] .table-order-scrollbar-thumb:focus-visible { background:#5d758b; }
+.table-scroll-arrow {
+  position: absolute;
+  left: 2px; right: 2px;
+  width: auto;
+  height: 24px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  z-index: 2;
+  touch-action: none;
+}
+.table-scroll-arrow:hover { background: color-mix(in srgb, var(--primary) 12%, var(--surface)); border-color: var(--primary); }
+.table-scroll-arrow:active { background: color-mix(in srgb, var(--primary) 25%, var(--surface)); }
+.table-scroll-arrow-up { top: 2px; }
+.table-scroll-arrow-down { bottom: 2px; }
+.table-scroll-arrow:disabled { opacity: 0.45; cursor: default; }
 #itemsTable th[data-col="supplier"] { padding-right:12px; min-width:170px; }
 #itemsTable th[data-col="supplier"] .th-excel-wrap { padding-right:4px; }
 .data-table tbody tr:hover,

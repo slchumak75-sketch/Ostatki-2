@@ -55,6 +55,7 @@
     debounceTimer: null,
     searchDebounceTimer: null,
     pendingOverrides: new Map(),
+    orderTextOverrides: new Map(),
     supplierOriginals: {},
     nameOverrides: {},
     filledOrderScopes: new Set(),
@@ -63,6 +64,8 @@
     highlightZeroStock: false,
     mailSentMarks: {},
     orderTransferRows: new Set(),
+    orderJournal: new Map(),
+    orderJournalByKey: new Map(),
     extendedOrderSuppliers: new Set(),
     checkedSuppliers: new Set(),
     msFilters: {
@@ -573,6 +576,56 @@
     return Math.max(0, Math.round(Number(digits) || 0));
   }
 
+  // Что показывать в ячейке «Заказ»: текстовая пометка (любой нечисловой ввод),
+  // «преброс» для строк-трансферов, отформатированное число или пусто.
+  function textQtyDisplay(it) {
+    const row = it.excelRow;
+    const text = state.orderTextOverrides?.get(row);
+    if (text !== undefined) return esc(text);
+    if (state.orderTransferRows.has(row)) return 'преброс';
+    const pending = state.pendingOverrides.get(row);
+    const eq = pending === undefined ? (Number(it.finalOrderQty) || 0) : pending;
+    return eq === 0 ? '' : fmtInt(eq);
+  }
+
+  // Журнал заявок: кружочек с птичкой (прибыло) или цифрой (сколько раз заказывали, не пришло)
+  function renderJournalCell(it) {
+    const row = it.excelRow;
+    let je = state.orderJournal?.get(row);
+    if (!je && state.orderJournalByKey) {
+      const key = it.sku + '|' + (it.warehouse || '');
+      je = state.orderJournalByKey.get(key);
+    }
+    if (!je) return '';
+    if (je.status === 'arrived' || je.arrivedCount > 0) {
+      return `<span class="journal-indicator arrived" title="Заказ прибыл на склад (${je.arrivedCount} раз)">✓</span>`;
+    }
+    if (je.orderCount > 0) {
+      return `<span class="journal-indicator pending" title="Заказывали ${je.orderCount} раз, не пришло">${je.orderCount}</span>`;
+    }
+    return '';
+  }
+
+  // Применить журнал заявок из конверта состояния сервера к клиентскому state
+  function applyEnvelopeToJournal(s) {
+    const ui = (s.state && s.state.uiState) || {};
+    if (ui.orderJournal && typeof ui.orderJournal === 'object') {
+      const mj = new Map();
+      for (const [row, entry] of Object.entries(ui.orderJournal)) {
+        mj.set(Number(row), entry);
+      }
+      const byKey = new Map();
+      for (const [row, entry] of mj) {
+        if (entry && entry.sku) {
+          const k = entry.sku + '|' + (entry.warehouse || '');
+          byKey.set(k, entry);
+        }
+      }
+      s.orderJournal = mj;
+      s.orderJournalByKey = byKey;
+    }
+  }
+
   function calcLineSum(qty, price) {
     const q = Math.max(0, Math.round(Number(qty) || 0));
     const p = Math.round((Number(price) || 0) * 100) / 100;
@@ -1077,6 +1130,7 @@
       filledOrderScopes: [...state.filledOrderScopes],
       autoFilledQuantities: {...state.autoFilledQuantities},
       orderTransferRows: [...state.orderTransferRows],
+      orderJournal: Object.fromEntries(state.orderJournal),
       extendedOrderSuppliers: [...state.extendedOrderSuppliers],
       highlightedOrderRows: [...state.highlightedOrderRows],
       colFilters: state.colFilters,
@@ -1199,7 +1253,7 @@
     if (el('cntTabOverstock')) el('cntTabOverstock').textContent = '0';
     if (el('paginationInfo')) el('paginationInfo').textContent = 'Ведомость очищена (0 строк)';
     if (el('tableBody')) {
-      el('tableBody').innerHTML = '<tr><td colspan="15" style="text-align:center;padding:32px;color:var(--text-muted)">Ведомость данных очищена — нажмите «Загрузить новую ведомость», «Загрузить сохраненную ведомость» или перетащите файл Ведомости</td></tr>';
+      el('tableBody').innerHTML = '<tr><td colspan="16" style="text-align:center;padding:32px;color:var(--text-muted)">Ведомость данных очищена — нажмите «Загрузить новую ведомость», «Загрузить сохраненную ведомость» или перетащите файл Ведомости</td></tr>';
     }
     if (el('tableFoot')) el('tableFoot').innerHTML = '';
     if (el('warehousesContainer')) el('warehousesContainer').innerHTML = '';
@@ -1312,6 +1366,22 @@
       state.autoFilledQuantities={...(ui.autoFilledQuantities||{})};
       state.orderTransferRows = new Set((ui.orderTransferRows || []).map(Number).filter(n=>state.rowMap.has(n)));
       state.highlightedOrderRows = new Set((ui.highlightedOrderRows || []).map(Number).filter(n=>state.rowMap.has(n)));
+      // Восстановление журнала заявок из uiState
+      if (ui.orderJournal && typeof ui.orderJournal === 'object') {
+        const mj = new Map();
+        for (const [row, entry] of Object.entries(ui.orderJournal)) {
+          mj.set(Number(row), entry);
+        }
+        const byKey = new Map();
+        for (const [row, entry] of mj) {
+          if (entry && entry.sku) {
+            const k = entry.sku + '|' + (entry.warehouse || '');
+            byKey.set(k, entry);
+          }
+        }
+        state.orderJournal = mj;
+        state.orderJournalByKey = byKey;
+      }
       state.staryoMode = !state.unmarkedOnly;
       // Батч-35: отметки по номерам строк восстанавливаются только для той же ведомости;
       // для другой/новой ведомости отметки возвращаются только по товару (артикул+склад).
@@ -2019,6 +2089,13 @@
       !isOrderHighlighted && state.highlightZeroStock && Number(it.closingStock) === 0 ? 'zero-order-hl' : '',
     ].filter(Boolean).join(' ');
 
+    // Приглушённый красный «+» — поставщик строки отличается от исходного
+    // (ручная замена, включая восстановленную из хранилища при загрузке ведомости).
+    const supOriginal = state.supplierOriginals?.[it.excelRow] ?? null;
+    const supOverridden = supOriginal !== null && String(supOriginal) !== String(it.supplier || '');
+    const supBtnTitle = supOverridden ? `Вернуть исходного поставщика: ${esc(supOriginal)}` : 'Заменить поставщика в строке';
+    const supCellTitle = esc(it.supplier) + (supOverridden ? ` (было: ${esc(supOriginal)})` : '');
+
     return `<tr data-row="${it.excelRow}" class="${rowCls}">
       <td class="plus-cell"><input type="checkbox" class="plus-input${hasPlus ? ' has-plus' : ''}" ${hasPlus ? 'checked' : ''} data-plus-row="${it.excelRow}" title="Отметить галочкой для выгрузки «Старьё»" aria-label="Отметить галочку" /></td>
       <td class="row-number-cell">${index + 1}</td>
@@ -2027,18 +2104,19 @@
       <td class="sku-cell"><span class="sku-main" data-copy-sku="${esc(it.sku)}" title="Артикул (клик — копировать)">${esc(it.sku)}</span><span class="sku-barcode" data-copy-barcode="${esc(it.barcode || '')}" title="Штрихкод (клик — копировать)">${esc(it.barcode || '')}</span></td>
       <td class="name-cell" data-stock-row="${it.excelRow}" tabindex="0" aria-describedby="warehouseStockPopover"><input class="name-edit-input" type="text" data-edit-name="${it.excelRow}" aria-label="Номенклатура, строка ${it.excelRow}" spellcheck="false" autocomplete="off" maxlength="500" title="Редактирование: ввод; копирование/вставка — Ctrl+C / Ctrl+V" value="${esc(it.name)}" />${state.comparison?.get(it.excelRow)?.reason?`<div class="comparison-reason">${esc(state.comparison.get(it.excelRow).reason)}</div>`:''}</td>
       <td class="unit-cell">шт.</td>
+      <td class="journal-cell" data-journal-row="${it.excelRow}">${renderJournalCell(it)}</td>
       <td class="seg-cell" data-rating-row="${it.excelRow}"><span class="seg-pill seg-${segNum}" data-rating-row="${it.excelRow}">${segNum}</span></td>
       <td class="num-col col-5digits">${fmtInt(it.sumSalesLast12M)}</td>
       <td class="num-col col-5digits">${fmtStock(it.closingStock)}</td>
       <td class="num-col col-5digits order-cell" onclick="event.stopPropagation()">
         <div class="qty-editor">
-          <input type="text" inputmode="numeric" autocomplete="off" class="${qtyCls}" value="${state.orderTransferRows.has(it.excelRow)?'пер':effQty===0?'':fmtInt(effQty)}" data-qty-row="${it.excelRow}" />
+          <input type="text" autocomplete="off" class="${qtyCls}" value="${textQtyDisplay(it)}" data-qty-row="${it.excelRow}" data-text-row="${it.excelRow}" />
         </div>
       </td>
       <td class="num-col">${fmtMoney(it.purchasePrice)}</td>
       <td class="num-col">${fmtRetail(it)}</td>
       <td class="num-col" data-sum-row="${it.excelRow}" style="font-weight:${lineSum > 0 ? '700' : '400'}">${fmtMoney(lineSum)}</td>
-      <td class="sup-cell" title="${esc(it.supplier)}"><button type="button" class="sup-swap-btn" data-supswap-row="${it.excelRow}" title="Заменить поставщика в строке" aria-label="Заменить поставщика в строке">+</button><span class="sup-name">${esc(it.supplier || '')}</span></td>
+      <td class="sup-cell" title="${supCellTitle}"><button type="button" class="sup-swap-btn${supOverridden ? ' sup-swap-btn--overridden' : ''}" data-supswap-row="${it.excelRow}" title="${supBtnTitle}" aria-label="${supBtnTitle}">+</button><span class="sup-name">${esc(it.supplier || '')}</span></td>
     </tr>`;
   }
 
@@ -2076,7 +2154,7 @@
       rows[rows.length - tailRemove - 1].insertAdjacentHTML('afterend', html.join(''));
     }
     state.vStart = start; state.vEnd = end;
-    const colspan = state.staryoMode ? 16 : 15;
+    const colspan = state.staryoMode ? 17 : 16;
     const topPx = Math.round(start * rowH), bottomPx = Math.round((total - end) * rowH);
     let topSpacer = tbody.firstElementChild?.classList.contains('virtual-spacer') ? tbody.firstElementChild : null;
     let bottomSpacer = tbody.lastElementChild?.classList.contains('virtual-spacer') && tbody.lastElementChild !== topSpacer ? tbody.lastElementChild : null;
@@ -2246,11 +2324,18 @@
       return;
     }
     track.hidden = false;
-    const thumbHeight = Math.min(trackHeight, Math.max(26, trackHeight * viewportHeight / Math.max(viewportHeight, contentHeight)));
-    const thumbTravel = Math.max(0, trackHeight - thumbHeight);
+    // Стрелки вверх/вниз занимают по ~24px + зазоры, вычитаем их из полезной высоты трека
+    const ARROW_GAP = 4;
+    const ARROW_H = 24;
+    const arrowsTotal = 2 * ARROW_H + 2 * ARROW_GAP; // ~56 px
+    const usableTrackHeight = Math.max(26, trackHeight - arrowsTotal);
+    const thumbHeight = Math.min(usableTrackHeight, Math.max(26, usableTrackHeight * viewportHeight / Math.max(viewportHeight, contentHeight)));
+    const thumbTravel = Math.max(0, usableTrackHeight - thumbHeight);
     const thumbTop = scrollRange ? thumbTravel * container.scrollTop / scrollRange : 0;
     thumb.style.height = `${Math.round(thumbHeight)}px`;
-    thumb.style.top = `${Math.round(thumbTop)}px`;
+    // Отступ от верхней стрелки
+    const thumbOffsetTop = ARROW_H + ARROW_GAP;
+    thumb.style.top = `${Math.round(thumbOffsetTop + thumbTop)}px`;
     thumb.setAttribute('aria-valuemax', String(Math.round(scrollRange)));
     thumb.setAttribute('aria-valuenow', String(Math.round(container.scrollTop)));
   }
@@ -2278,7 +2363,9 @@
       const trackRect = track.getBoundingClientRect();
       const travel = Math.max(1, track.clientHeight - thumb.offsetHeight);
       const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-      const position = Math.max(0, Math.min(travel, event.clientY - trackRect.top - thumb.offsetHeight / 2));
+      // Вычитаем отступ верхней стрелки из позиции клика по треку
+      const arrowOffset = 28; // 24px arrow + 4px gap
+      const position = Math.max(0, Math.min(travel, event.clientY - trackRect.top - arrowOffset - thumb.offsetHeight / 2));
       container.scrollTop = Math.round(position / travel * maxScroll);
       syncTableOrderScrollbar();
       event.preventDefault();
@@ -2327,6 +2414,29 @@
       tableScrollbarResizeObserver = new window.ResizeObserver(syncTableOrderScrollbar);
       tableScrollbarResizeObserver.observe(container);
     }
+    const btnUp = el('tableScrollArrowUp');
+    const btnDown = el('tableScrollArrowDown');
+    if (btnUp && btnDown) {
+      const PAGE_STEP = () => Math.max(1, container.clientHeight);
+      const updateArrowState = () => {
+        const atTop = container.scrollTop <= 0;
+        const atBottom = container.scrollTop >= container.scrollHeight - container.clientHeight - 1;
+        btnUp.disabled = atTop;
+        btnDown.disabled = atBottom;
+      };
+      btnUp.addEventListener('click', () => {
+        container.scrollTop = Math.max(0, container.scrollTop - PAGE_STEP());
+        syncTableOrderScrollbar();
+      });
+      btnDown.addEventListener('click', () => {
+        container.scrollTop = Math.min(container.scrollHeight - container.clientHeight, container.scrollTop + PAGE_STEP());
+        syncTableOrderScrollbar();
+      });
+      container.addEventListener('scroll', () => {
+        updateArrowState();
+      }, { passive: true });
+      updateArrowState();
+    }
     requestAnimationFrame(syncTableOrderScrollbar);
   }
 
@@ -2367,7 +2477,7 @@
       const topPx = Math.round(start * rowH);
       const bottomPx = Math.round((total - end) * rowH);
 
-      const fullColspan = state.staryoMode ? 16 : 15;
+      const fullColspan = state.staryoMode ? 17 : 16;
       const parts = [];
       if (topPx > 0) {
         parts.push(`<tr class="virtual-spacer" aria-hidden="true"><td colspan="${fullColspan}" style="height:${topPx}px"></td></tr>`);
@@ -2446,7 +2556,7 @@
     renderTableFooter();
 
     if (slice.length === 0) {
-      const fullColspan = state.staryoMode ? 16 : 15;
+      const fullColspan = state.staryoMode ? 17 : 16;
       state.vStart = 0;
       state.vEnd = 0;
       tbody.innerHTML = `<tr><td colspan="${fullColspan}" style="text-align:center;padding:32px;color:var(--text-muted)">По заданным условиям фильтрации позиций не найдено</td></tr>`;
@@ -3367,6 +3477,43 @@
       if (!value) return;
       copyTextToClipboard(value, isSku ? 'Артикул скопирован' : 'Штрихкод скопирован');
     }, true);
+
+    // Клик по кружочку журнала заявок — переключить статус прихода/ожидания
+    el('tableBody').addEventListener('click', (e) => {
+      const ind = e.target.closest('.journal-indicator');
+      if (!ind) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cell = ind.closest('td.journal-cell');
+      if (!cell) return;
+      const row = Number(cell.dataset.journalRow);
+      const it = state.rowMap.get(row) || (state.report?.items?.find((x) => x.excelRow === row));
+      if (!it) return;
+      const key = it.sku + '|' + (it.warehouse || '');
+      let je = state.orderJournal?.get(row);
+      if (!je && state.orderJournalByKey) je = state.orderJournalByKey.get(key);
+      if (!je) {
+        je = { sku: it.sku, name: it.name, warehouse: it.warehouse || '', orderCount: 0, arrivedCount: 0, status: 'pending' };
+      }
+      if (je.status === 'arrived') {
+        // Было пришло — теперь отмечаем как заказано но не пришло
+        je.status = 'pending';
+        je.orderCount = (je.orderCount || 0) + 1;
+        je.arrivedCount = Math.max(0, (je.arrivedCount || 0) - 1);
+      } else {
+        // Было ожидание/ничего — отмечаем как пришло
+        je.status = 'arrived';
+        je.arrivedCount = (je.arrivedCount || 0) + 1;
+        je.orderCount = Math.max(0, (je.orderCount || 0) - 1);
+      }
+      je.lastOrderDate = new Date().toISOString().slice(0, 10);
+      if (!state.orderJournal) state.orderJournal = new Map();
+      state.orderJournal.set(row, je);
+      if (state.orderJournalByKey) state.orderJournalByKey.set(key, je);
+      // Перерисовать только эту ячейку
+      cell.innerHTML = renderJournalCell(it);
+      state.hasUnsavedChanges = true;
+    }, true);
     let nameEditQueue = Promise.resolve();
     function applyNameEditResult(env, row, value, input) {
       const returnedItem = env?.report?.items?.find(item => Number(item.excelRow) === row);
@@ -4206,7 +4353,7 @@
       exportScanTable(`Неактуальный товар, ${new Date().toLocaleDateString('ru-RU')}.xlsx`, 'Неактуальный товар', headers, rows, [5, 6, 7, 9]);
     });
 
-    el('btnLoadEtalon').addEventListener('click',()=>el('etalonFileInput').click());
+    el('btnLoadJournal').addEventListener('click',()=>el('journalFileInput').click());
     el('etalonFileInput').addEventListener('change',async e=>{
       const file=e.target.files?.[0];if(!file)return;
       const epoch=state.clientEpoch;
@@ -4234,6 +4381,37 @@
         showToast(`Ошибка загрузки эталона: ${referenceError}`);
       }
       finally {referenceLoading=false;renderSafetyStatus();e.target.value='';button.disabled=false;}
+    });
+    el('journalFileInput').addEventListener('change',async e=>{
+      const file=e.target.files?.[0];if(!file)return;
+      const button=el('btnLoadJournal');button.disabled=true;
+      try {
+        const text=await file.text();
+        const data=JSON.parse(text);
+        if(!data || typeof data!=='object')throw new Error('Неверный формат файла журнала');
+        const journal=data.orderJournal||data.journal||data;
+        if(!journal || typeof journal!=='object')throw new Error('В файле не найден журнал заявок');
+        const newJournal=new Map();
+        for(const [row,entry] of Object.entries(journal)){
+          newJournal.set(Number(row),entry);
+        }
+        const byKey=new Map();
+        for(const [row,entry] of newJournal){
+          if(entry && entry.sku){
+            const k=entry.sku+'|'+(entry.warehouse||'');
+            byKey.set(k,entry);
+          }
+        }
+        state.orderJournal=newJournal;
+        state.orderJournalByKey=byKey;
+        applyEnvelopeToJournal(state);
+        showToast(`Журнал заявок загружен: ${newJournal.size} записей`);
+      } catch(err) {
+        showToast(`Ошибка загрузки журнала: ${err.message}`);
+      } finally {
+        button.disabled=false;
+        e.target.value='';
+      }
     });
     el('btnExportRadar').addEventListener('click',async()=>{
       const button=el('btnExportRadar');button.disabled=true;
@@ -4627,6 +4805,42 @@
     }, { passive: true });
     // «Загрузить заказ» (батч-36): файл заказа -> значения столбца «Заказ» ведомости.
     el('btnImportOrder').addEventListener('click', () => { el('orderImportInput').click(); });
+    el('btnExportTransferOrder').addEventListener('click', async () => {
+      const button = el('btnExportTransferOrder');
+      button.disabled = true;
+      try {
+        if (!state.report) throw new Error('Сначала загрузите ведомость');
+        const rows = [...state.orderTransferRows];
+        if (rows.length === 0) throw new Error('Нет строк с пометкой «преброс»');
+        const response = await fetch('api/export/transfer-order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ excelRows: rows }),
+        });
+        const blob = await response.blob();
+        if (!response.ok) {
+          const text = await blob.text();
+          throw new Error(text || 'Ошибка экспорта переброс');
+        }
+        const url = URL.createObjectURL(blob);
+        const disposition = response.headers.get('Content-Disposition') || '';
+        let fileName = 'Переброс.xlsx';
+        const m = disposition.match(/filename[^;=\n]*=([^;]*)/);
+        if (m) fileName = m[1].replace(/^["']|["']$/g, '');
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast(`Переброс экспортирован: ${rows.length} строк`);
+      } catch (err) {
+        showToast(`Ошибка экспорта переброс: ${err.message}`);
+      } finally {
+        button.disabled = false;
+      }
+    });
     el('orderImportInput').addEventListener('change', async (e) => {
       const input = e.target;
       const file = input.files && input.files[0];
@@ -5038,7 +5252,7 @@
     el('tableScrollContainer').addEventListener('scroll', onVirtualScroll, { passive: true });
     window.addEventListener('resize', onVirtualScroll, { passive: true });
 
-    async function pushOverrideToServer(rowNum, val, silent = false) {
+    async function pushOverrideToServer(rowNum, val, silent = false, isTransfer = false) {
       if (isClearingDatabase || !state.report) { state.pendingOverrides.delete(rowNum); return; }
       const reqEpoch = state.clientEpoch;
       state.pendingOverrides.set(rowNum, val);
@@ -5046,7 +5260,7 @@
       try {
         // Неабортируемо: сброс активных запросов (загрузка ведомости/эталона) не должен
         // оставлять количество несохранённым — иначе блокируется «Очистить» у поставщика.
-        const env = await apiPost('api/override', { excelRow: rowNum, value: val }, { unabortable: true });
+        const env = await apiPost('api/override', { excelRow: rowNum, value: val, transfer: isTransfer }, { unabortable: true });
         if (state.pendingOverrides.get(rowNum) === val) {
           state.pendingOverrides.delete(rowNum);
         }
@@ -5206,7 +5420,7 @@
     }, true);
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && supplierSwapRow !== null) { hideSupplierSwapPopover(); } });
 
-    function updateRowSumLive(rowNum, qty) {
+    function updateRowSumLive(rowNum, qty, text) {
       delete state.autoFilledQuantities[rowNum];
       if (!state.report?.items) return;
       const it = state.rowMap.get(rowNum) || state.report.items.find((x) => x.excelRow === rowNum);
@@ -5232,7 +5446,10 @@
         sumCell.style.fontWeight = lineSum > 0 ? '700' : '400';
       }
       const inp = tbody?.querySelector(`input[data-qty-row="${rowNum}"]`);
-      if (inp) inp.classList.toggle('has-order', qty > 0);
+      if (inp) {
+        inp.classList.toggle('has-order', qty > 0);
+        if (text !== undefined) inp.value = text;
+      }
 
       scheduleRowSummaryRefresh();
     }
@@ -5257,16 +5474,17 @@
       inp.dataset.dirty = '0';
       const rowNum = Number(inp.dataset.qtyRow);
       const val = parseQtyInput(inp.value);
-      inp.value = state.orderTransferRows.has(rowNum)?'пер':val===0?'':fmtInt(val);
+      const isTransfer = state.orderTransferRows.has(rowNum);
+      inp.value = isTransfer?'преброс':val===0?'':fmtInt(val);
       state.selectedExcelRow = rowNum;
       renderCurrentSupplier();
       const useFastSilent = (Number(state.report?.params?.budgetCap) || 0) <= 0;
       if (useFastSilent) {
         // Подсветка остаётся и после подтверждения заказа.
-        await pushOverrideToServer(rowNum, val, true);
-        showToast(`Заказ обновлён: ${fmtInt(val)}`);
+        await pushOverrideToServer(rowNum, val, true, isTransfer);
+        showToast(`Заказ обновлён: ${isTransfer?'преброс':fmtInt(val)}`);
       } else {
-        await pushOverrideToServer(rowNum, val, false);
+        await pushOverrideToServer(rowNum, val, false, isTransfer);
       }
     }
 
@@ -5460,7 +5678,7 @@
         inp.value = inp.dataset.origVal ?? (prevQty===0?'':fmtInt(prevQty));
         inp.dataset.freshEdit = '1';
         inp.dataset.dirty = '0';
-        if(inp.value==='пер')state.orderTransferRows.add(rowNum);else state.orderTransferRows.delete(rowNum);
+        if(inp.value==='преброс')state.orderTransferRows.add(rowNum);else state.orderTransferRows.delete(rowNum);
         updateRowSumLive(rowNum, prevQty);
         inp.blur();
         return;
@@ -5493,10 +5711,10 @@
       inp.dataset.freshEdit = '0';
       inp.dataset.dirty = '1';
       const digits = inp.value.replace(/[^\d]/g, '');
-      const transfer=inp.value.includes('*') || inp.value.trim().toLowerCase()==='пер';
+      const transfer=inp.value.includes('*') || inp.value.trim().toLowerCase()==='преброс';
       const row=Number(inp.dataset.qtyRow);
       if(transfer)state.orderTransferRows.add(row);else state.orderTransferRows.delete(row);
-      const formatted = transfer?'пер':digits === '' || Number(digits)===0 ? '' : Number(digits).toLocaleString('ru-RU');
+      const formatted = transfer?'преброс':digits === '' || Number(digits)===0 ? '' : Number(digits).toLocaleString('ru-RU');
       if (inp.value !== formatted) inp.value = formatted;
       const rowNum = Number(inp.dataset.qtyRow);
       const val = parseQtyInput(formatted);
@@ -5504,7 +5722,7 @@
       updateRowSumLive(rowNum, val);
       clearTimeout(liveOverrideTimer);
       liveOverrideTimer = setTimeout(() => {
-        pushOverrideToServer(rowNum, val, true);
+        pushOverrideToServer(rowNum, val, true, transfer);
       }, 280);
     });
 
@@ -6135,7 +6353,7 @@
   const filterIcon = '<svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2h14L10 8v5l-4 2V8z"/></svg>';
   const caretIcon = '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor"><path d="M3 6h10l-5 5z"/></svg>';
   function excelValue(it, key) {
-    if(key==='finalOrderQty' && state.orderTransferRows.has(it.excelRow))return 'пер';
+    if(key==='finalOrderQty' && state.orderTransferRows.has(it.excelRow))return 'преброс';
     if(key==='finalOrderQty' && !Number(it.finalOrderQty) && state.highlightedOrderRows.has(it.excelRow))return 'Рекомендовано';
     if (key === 'plus') return state.staryoRows.has(it.excelRow) ? '✓' : '';
     if (key === 'unit') return 'шт.';
