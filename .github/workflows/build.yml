@@ -437,6 +437,9 @@ jobs:
           - { suffix: "7.54", theme: islands,  design: "острова+" }
           - { suffix: "7.55", theme: islands,  design: "острова+" }
           - { suffix: "7.56", theme: islands,  design: "острова+" }
+          - { suffix: "7.57", theme: islands,  design: "острова+" }
+          - { suffix: "7.58", theme: islands,  design: "острова+" }
+          - { suffix: "7.59", theme: islands,  design: "острова+" }
 
     steps:
       - name: Клонирование репозитория
