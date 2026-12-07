@@ -2019,6 +2019,13 @@
       !isOrderHighlighted && state.highlightZeroStock && Number(it.closingStock) === 0 ? 'zero-order-hl' : '',
     ].filter(Boolean).join(' ');
 
+    // Приглушённый красный «+» — поставщик строки отличается от исходного
+    // (ручная замена, включая восстановленную из хранилища при загрузке ведомости).
+    const supOriginal = state.supplierOriginals?.[it.excelRow] ?? null;
+    const supOverridden = supOriginal !== null && String(supOriginal) !== String(it.supplier || '');
+    const supBtnTitle = supOverridden ? `Вернуть исходного поставщика: ${esc(supOriginal)}` : 'Заменить поставщика в строке';
+    const supCellTitle = esc(it.supplier) + (supOverridden ? ` (было: ${esc(supOriginal)})` : '');
+
     return `<tr data-row="${it.excelRow}" class="${rowCls}">
       <td class="plus-cell"><input type="checkbox" class="plus-input${hasPlus ? ' has-plus' : ''}" ${hasPlus ? 'checked' : ''} data-plus-row="${it.excelRow}" title="Отметить галочкой для выгрузки «Старьё»" aria-label="Отметить галочку" /></td>
       <td class="row-number-cell">${index + 1}</td>
@@ -2038,7 +2045,7 @@
       <td class="num-col">${fmtMoney(it.purchasePrice)}</td>
       <td class="num-col">${fmtRetail(it)}</td>
       <td class="num-col" data-sum-row="${it.excelRow}" style="font-weight:${lineSum > 0 ? '700' : '400'}">${fmtMoney(lineSum)}</td>
-      <td class="sup-cell" title="${esc(it.supplier)}"><button type="button" class="sup-swap-btn" data-supswap-row="${it.excelRow}" title="Заменить поставщика в строке" aria-label="Заменить поставщика в строке">+</button><span class="sup-name">${esc(it.supplier || '')}</span></td>
+      <td class="sup-cell" title="${supCellTitle}"><button type="button" class="sup-swap-btn${supOverridden ? ' sup-swap-btn--overridden' : ''}" data-supswap-row="${it.excelRow}" title="${supBtnTitle}" aria-label="${supBtnTitle}">+</button><span class="sup-name">${esc(it.supplier || '')}</span></td>
     </tr>`;
   }
 

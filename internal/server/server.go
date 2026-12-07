@@ -190,6 +190,12 @@ func (s *AppServer) LoadWorkbookFromPath(filePath string) error {
 	s.lastSavedAt = ""
 	s.params = s.preferredParamsLocked()
 	s.report = forecast.CalculateExplicit(s.wb, s.params, s.overrides, excludedRows)
+	// Подмены поставщиков, сохранённые для этого файла ведомости, восстанавливаются
+	// из хранилища свойств: текущий поставщик строки — из хранилища, исходный —
+	// в supplierOriginals (клиент окрасит «+» при несовпадении).
+	if err := s.applyStoredSupplierOverridesLocked(); err != nil {
+		fmt.Fprintf(os.Stderr, "Подмены поставщиков при загрузке ведомости: %v\n", err)
+	}
 	return nil
 }
 
@@ -235,6 +241,11 @@ func (s *AppServer) LoadWorkbookFromBytes(raw []byte, fileName string) error {
 	s.params = p
 	s.report = rep
 	s.dirtySinceSave = false
+	// Подмены поставщиков, сохранённые для этого файла ведомости, восстанавливаются
+	// из хранилища свойств (см. LoadWorkbookFromPath).
+	if err := s.applyStoredSupplierOverridesLocked(); err != nil {
+		fmt.Fprintf(os.Stderr, "Подмены поставщиков при загрузке ведомости из байтов: %v\n", err)
+	}
 	return nil
 }
 

@@ -135,3 +135,67 @@ func TestSupplierOverrideRowSubstitutionAndHistory(t *testing.T) {
 		t.Fatalf("invalid row must be 400, got %d", rec.Code)
 	}
 }
+
+// Подмена поставщика в строке сохраняется в хранилище свойств и
+// восстанавливается при повторной загрузке той же ведомости.
+func TestSupplierOverridePersistsAcrossWorkbookReload(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	repoFile := filepath.Join("..", "..", "Ведомость с периодом ОК (1).xlsx")
+
+	first := New(false)
+	if err := first.LoadWorkbookFromPath(repoFile); err != nil {
+		t.Fatal(err)
+	}
+	h := first.Handler()
+
+	row, original := 0, ""
+	for _, it := range first.report.Items {
+		if it.Supplier != "" {
+			row, original = it.ExcelRow, it.Supplier
+			break
+		}
+	}
+	if row == 0 {
+		t.Fatal("fixture needs a row with a supplier")
+	}
+	if original == "Подменный поставщик" {
+		t.Fatal("fixture supplier collides with test substitute")
+	}
+
+	body, _ := json.Marshal(map[string]any{"excelRow": row, "supplier": "Подменный поставщик"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/supplier-override", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("supplier-override: %d %s", rec.Code, rec.Body.String())
+	}
+	var env stateEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.SupplierOriginals[row] != original {
+		t.Fatalf("original supplier not tracked: got %q, want %q", env.SupplierOriginals[row], original)
+	}
+
+	// Новый экземпляр приложения с тем же каталогом свойств — подмена восстанавливается.
+	second := New(false)
+	if err := second.LoadWorkbookFromPath(repoFile); err != nil {
+		t.Fatal(err)
+	}
+	idx := -1
+	for i := range second.wb.Items {
+		if second.wb.Items[i].ExcelRow == row {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatalf("row %d not found after reload", row)
+	}
+	if second.wb.Items[idx].Supplier != "Подменный поставщик" {
+		t.Fatalf("substitute supplier not restored after reload: got %q", second.wb.Items[idx].Supplier)
+	}
+	if second.supplierOriginals[row] != original {
+		t.Fatalf("original supplier not restored after reload: got %q, want %q", second.supplierOriginals[row], original)
+	}
+}

@@ -190,10 +190,12 @@ func (s *AppServer) loadPropertiesLocked(latest string) error {
 		s.propertiesFileName = ""
 		loadedPath := latest
 		raw, err := os.ReadFile(latest)
+		haveFile := err == nil
 		if os.IsNotExist(err) && s.customSaveDir == "" {
 			// Read-only migration: never rewrite Variant 4's catalog.
 			loadedPath = filepath.Join(filepath.Dir(filepath.Dir(latest)), "properties", "properties.json")
 			raw, err = os.ReadFile(loadedPath)
+			haveFile = err == nil
 		}
 		if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("не удалось прочитать свойства: %w", err)
@@ -218,6 +220,15 @@ func (s *AppServer) loadPropertiesLocked(latest string) error {
 			s.propertiesFileName = catalog.FileName
 			if s.propertiesFileName == "" {
 				s.propertiesFileName = "properties.json"
+			}
+		}
+		// Файл свойств не существует ни по новому пути (%APPDATA%\Ostatki2\properties-v5),
+		// ни по старому варианту-4: создадим пустой действительный каталог при первом
+		// чтении, чтобы файл появился в хранилище данных программы. Ошибку записи
+		// игнорируем — без доступа к папке данных программа продолжит работу в памяти.
+		if !haveFile {
+			if dir, derr := s.propertiesDirLocked(); derr == nil {
+				_ = s.writePropertiesCatalogLocked(dir, "properties.json", false)
 			}
 		}
 		etalonPath := filepath.Join(filepath.Dir(latest), "etalon.json")

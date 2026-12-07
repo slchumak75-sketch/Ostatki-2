@@ -228,9 +228,10 @@ func (s *AppServer) handleImportEtalon(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	if err = s.loadPropertiesLocked(filepath.Join(dir, "properties.json")); err != nil {
-		writeError(w, 500, err.Error())
-		return
+	if lerr := s.loadPropertiesLocked(filepath.Join(dir, "properties.json")); lerr != nil {
+		// Повреждённый или отсутствующий файл свойств не блокирует загрузку
+		// эталона: свойства начнём с пустого набора и перезапишем файл при сохранении.
+		fmt.Fprintf(os.Stderr, "Свойства перед импортом эталона: %v\n", lerr)
 	}
 	if catalog.FileName == "" {
 		catalog.FileName = header.Filename
@@ -264,7 +265,9 @@ func (s *AppServer) handleExportEtalon(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	dir, err := s.propertiesDirLocked()
 	if err == nil {
-		err = s.loadPropertiesLocked(filepath.Join(dir, "properties.json"))
+		if lerr := s.loadPropertiesLocked(filepath.Join(dir, "properties.json")); lerr != nil {
+			fmt.Fprintf(os.Stderr, "Свойства перед выгрузкой эталона: %v\n", lerr)
+		}
 	}
 	name := etalonFileName(s.etalonSavedAt)
 	records := map[string]model.NomenclatureRecord{}
@@ -322,7 +325,9 @@ func (s *AppServer) handleBackupEtalon(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	dir, err := s.propertiesDirLocked()
 	if err == nil {
-		err = s.loadPropertiesLocked(filepath.Join(dir, "properties.json"))
+		if lerr := s.loadPropertiesLocked(filepath.Join(dir, "properties.json")); lerr != nil {
+			fmt.Fprintf(os.Stderr, "Свойства перед резервной копией эталона: %v\n", lerr)
+		}
 	}
 	if err != nil {
 		s.mu.Unlock()

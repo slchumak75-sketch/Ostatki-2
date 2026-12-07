@@ -496,10 +496,16 @@ func (s *AppServer) restoreSavedDatabaseBytes(raw []byte, displayName string, di
 	s.overrides = overrides
 	s.nameOverrides = nameOverrides
 	s.nameOriginals = nameOriginals
+	s.supplierOriginals = make(map[int]string)
+	s.sourceFileName = sourceName
+	// Подмены поставщиков, сохранённые для этого файла ведомости, восстанавливаются
+	// из хранилища свойств при загрузке сохранённой базы.
+	if err := s.applyStoredSupplierOverridesLocked(); err != nil {
+		fmt.Fprintf(os.Stderr, "Подмены поставщиков при загрузке сохранённой ведомости: %v\n", err)
+	}
 	s.selectedSuppliers = selSuppliers
 	s.supplierSelectionActive = selActive
 	s.uiState = ui
-	s.sourceFileName = sourceName
 	s.savedDBPath = diskPath
 	s.savedDBName = displayName
 	s.lastSavedAt = savedAt
