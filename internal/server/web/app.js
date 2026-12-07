@@ -67,6 +67,11 @@
     orderJournal: new Map(),
     orderJournalByKey: new Map(),
     extendedOrderSuppliers: new Set(),
+    saveWorkbookDir: '',
+    saveEtalonDir: '',
+    saveJournalDir: '',
+    mailSettings: {},
+    reportParams: null,
     checkedSuppliers: new Set(),
     msFilters: {
       warehouse: new Set(),
@@ -1055,51 +1060,61 @@
       }
     } catch (_) { /* Отсутствие настроек не мешает загрузке ведомости. */ }
   }
-  // Б84: «Сохранить настройки» — одним нажатием сохраняется абсолютно всё,
-  // что настраивается вручную: ширины полей всех таблиц, почта и адреса
-  // копий, параметры «Конфигурации» (запас, горизонт и т.д.), папки, отметки.
-  async function saveFields() {
-    const failed = [];
-    try {
-      // Б77: одним нажатием сохраняются ширины всех таблиц: главная,
-      // «Заказ», «Неликвиды» и предпросмотр заказа.
-      const saved = {...savedColumnWidths};
-      for (const id of FIELD_TABLE_IDS) {
-        const table = el(id);
-        if (!table) continue;
-        let widths = readTableColumnWidths(table);
-        if (!widths || !widths.length) {
-          const cols = [...table.querySelectorAll(':scope > colgroup > col')];
-          widths = cols.length ? cols.map(col => parseFloat(col.style.width)) : [...table.querySelectorAll('thead tr:first-child th')].map(th => th.getBoundingClientRect().width);
+    // Б84: «Сохранить настройки» — одним нажатием сохраняется абсолютно всё,
+    // что настраивается вручную: ширины полей всех таблиц, почта и адреса
+    // копий, параметры «Конфигурации» (запас, горизонт и т.д.), папки сохранения,
+    // журнал заявок, отметки.
+    async function saveFields() {
+      const failed = [];
+      try {
+        // Ширины всех таблиц: главная, «Заказ», «Неликвиды» и предпросмотр заказа.
+        const saved = {...savedColumnWidths};
+        for (const id of FIELD_TABLE_IDS) {
+          const table = el(id);
+          if (!table) continue;
+          let widths = readTableColumnWidths(table);
+          if (!widths || !widths.length) {
+            const cols = [...table.querySelectorAll(':scope > colgroup > col')];
+            widths = cols.length ? cols.map(col => parseFloat(col.style.width)) : [...table.querySelectorAll('thead tr:first-child th')].map(th => th.getBoundingClientRect().width);
+          }
+          if (widths && widths.length && widths.every(n => Number.isFinite(n) && n > 0)) saved[id] = widths;
         }
-        if (widths && widths.length && widths.every(n => Number.isFinite(n) && n > 0)) saved[id] = widths;
-      }
-      saved.__plusFirst = true;
-      await apiPost('api/column-widths', {widths:saved});
-      savedColumnWidths = saved;
-      if (Array.isArray(saved.overstockTable)) state.ovColWidths = [...saved.overstockTable];
-      try { localStorage.setItem(COLUMN_WIDTHS_KEY, JSON.stringify(saved)); } catch (_) {}
-      state.hasUnsavedChanges = true;
-    } catch (err) { failed.push('поля таблиц'); }
-    // Почта (с адресами копий), «Конфигурация» (запас и пр.) и папки — на сервере.
-    try { await apiPost('api/settings/save-all', {}); } catch (err) { failed.push('почту и параметры'); }
-    // Журнал заявок — сохранить в папку журнала, если задана.
-    try {
-      const paths = await apiGet('api/settings/paths');
-      const journalDir = paths.journalDir;
-      if (journalDir && state.orderJournal && state.orderJournal.size > 0) {
+        saved.__plusFirst = true;
+        await apiPost('api/column-widths', {widths:saved});
+        savedColumnWidths = saved;
+        if (Array.isArray(saved.overstockTable)) state.ovColWidths = [...saved.overstockTable];
+        try { localStorage.setItem(COLUMN_WIDTHS_KEY, JSON.stringify(saved)); } catch (_) {}
+        state.hasUnsavedChanges = true;
+      } catch (err) { failed.push('поля таблиц'); }
+
+      // Всё остальное — одним запросом save-all: параметры конфигурации, почта,
+      // папки сохранения и данные журнала заявок.
+      try {
+        const mail = state.mailSettings || {};
         const journalObj = {};
-        for (const [row, entry] of state.orderJournal) journalObj[row] = entry;
-        // Сохраняем через сервер: сервер запишет JSON в папку журнала
-        await apiPost('api/settings/save-journal', {orderJournal: journalObj}, {unabortable:true});
-        showToast('Журнал заявок сохранён в папку журнала');
-      }
-    } catch (err) { failed.push('журнал заявок'); }
-    // Ручные отметки «+» и свойства номенклатуры.
-    try { await syncProperties(); } catch (err) { failed.push('отметки'); }
-    if (failed.length) showToast(`Настройки сохранены не полностью (не удалось: ${failed.join(', ')})`);
-    else showToast('Настройки сохранены: поля таблиц, почта, параметры «Конфигурации», папки, журнал');
-  }
+        if (state.orderJournal) {
+          for (const [row, entry] of state.orderJournal) journalObj[row] = entry;
+        }
+        await apiPost('api/settings/save-all', {
+          params: state.report?.params || null,
+          mail: {
+            host: mail.host || '', port: mail.port || 0, username: mail.username || '',
+            password: mail.password || '', from: mail.from || '', useTLS: mail.useTLS || false,
+            copy1: mail.copy1 || '', copy2: mail.copy2 || ''
+          },
+          workbookDir: state.saveWorkbookDir || '',
+          etalonDir: state.saveEtalonDir || '',
+          journalDir: state.saveJournalDir || '',
+          orderJournal: journalObj
+        }, {unabortable:true});
+      } catch (err) { failed.push('почту, параметры, пути и журнал'); }
+
+      // Ручные отметки «+» и свойства номенклатуры.
+      try { await syncProperties(); } catch (err) { failed.push('отметки'); }
+
+      if (failed.length) showToast(`Настройки сохранены не полностью (не удалось: ${failed.join(', ')})`);
+      else showToast('Настройки сохранены: поля таблиц, почта, параметры «Конфигурации», пути, журнал');
+    }
 
   function switchTabUI(tabName) {
     const nextTab = ['table', 'suppliers', 'overstock', 'charts', 'analytics'].includes(tabName) ? tabName : 'table';
@@ -6798,6 +6813,29 @@
       savedColumnWidths = fields.widths || {};
       const env = await apiGet('api/state');
       applyEnvelope(env, { initialBoot: true });
+      // Восстановить все настройки программы: почту, пути, журнал заявок.
+      try {
+        const all = await apiGet('api/settings/load-all');
+        if (all.params) state.reportParams = all.params;
+        if (all.mail) state.mailSettings = all.mail;
+        if (all.workbookDir !== undefined) state.saveWorkbookDir = all.workbookDir;
+        if (all.etalonDir !== undefined) state.saveEtalonDir = all.etalonDir;
+        if (all.journalDir !== undefined) state.saveJournalDir = all.journalDir;
+        if (all.journalFound && all.orderJournal) {
+          const mj = new Map();
+          for (const [row, entry] of Object.entries(all.orderJournal)) mj.set(Number(row), entry);
+          const byKey = new Map();
+          for (const [row, entry] of mj) {
+            if (entry && entry.sku) {
+              const k = entry.sku + '|' + (entry.warehouse || '');
+              byKey.set(k, entry);
+            }
+          }
+          state.orderJournal = mj;
+          state.orderJournalByKey = byKey;
+          showToast(`Журнал заявок восстановлен: ${mj.size} записей`);
+        }
+      } catch (err) { /* настройки ещё не сохранялись — это нормально */ }
       // «Режим планирования» при загрузке программы всегда свёрнут.
       paramsBodyUserManaged = false;syncPlanningChrome(false, false);
       if (state.report) {await syncProperties().catch(err=>showToast(err.message));clearTimeout(historyTimer);await recordActionHistory();}

@@ -239,24 +239,120 @@ func (s *AppServer) handleMailSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSaveAllSettings (батч-84): кнопка «Сохранить настройки» — одним
-// нажатием фиксирует на диске всё, что настраивается вручную: настройки
-// почты (включая адреса копий) и папок, параметры «Конфигурации» (запас,
-// горизонт и пр. — текущие значения расчёта), адреса поставщиков.
-// Ширины столбцов клиент сохраняет отдельным запросом api/column-widths.
+// нажатием фиксирует на диске ВСЁ, что настраивается вручную:
+// параметры «Конфигурации», почта (включая адреса копий), папки сохранения
+// (ведомость, эталон, журнал), данные журнала заявок.
 func (s *AppServer) handleSaveAllSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, 405, "требуется POST")
 		return
 	}
+	var req struct {
+		Params      *model.ForecastParams           `json:"params,omitempty"`
+		Mail        mailSettings                    `json:"mail,omitempty"`
+		WorkbookDir string                          `json:"workbookDir,omitempty"`
+		EtalonDir   string                          `json:"etalonDir,omitempty"`
+		JournalDir  string                          `json:"journalDir,omitempty"`
+		OrderJournal map[int]model.OrderJournalEntry `json:"orderJournal,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeError(w, 400, "некорректный запрос сохранения настроек")
+		return
+	}
+
 	s.mu.RLock()
 	params := s.params
 	s.mu.RUnlock()
+
 	s.settingsMu.Lock()
 	s.loadUserSettingsLocked()
-	s.settings.Params = &params
+
+	// Параметры конфигурации
+	if req.Params != nil {
+		cp := *req.Params
+		s.settings.Params = &cp
+	} else if params != nil {
+		cp := params
+		s.settings.Params = &cp
+	}
+
+	// Почта (обновляем только если переданы непустые значения)
+	if req.Mail.Host != "" || req.Mail.Username != "" || req.Mail.From != "" {
+		s.settings.Mail = req.Mail
+	}
+
+	// Папки сохранения (обновляем только непустые)
+	if strings.TrimSpace(req.WorkbookDir) != "" {
+		s.settings.WorkbookDir = strings.TrimSpace(req.WorkbookDir)
+	}
+	if strings.TrimSpace(req.EtalonDir) != "" {
+		s.settings.EtalonDir = strings.TrimSpace(req.EtalonDir)
+	}
+	if strings.TrimSpace(req.JournalDir) != "" {
+		s.settings.JournalDir = strings.TrimSpace(req.JournalDir)
+	}
+
 	s.persistUserSettingsLocked()
 	s.settingsMu.Unlock()
-	writeJSON(w, 200, map[string]any{"saved": true})
+
+	// Сохраняем журнал заявок в его папку, если передан и задана папка
+	if len(req.OrderJournal) > 0 && s.settings.JournalDir != "" {
+		journalDir := s.settings.JournalDir
+		if err := os.MkdirAll(journalDir, 0o755); err != nil {
+			writeError(w, 500, "Не удалось создать папку журнала: "+err.Error())
+			return
+		}
+		path := filepath.Join(journalDir, "order-journal.json")
+		raw, err := json.MarshalIndent(map[string]any{"orderJournal": req.OrderJournal}, "", "  ")
+		if err != nil {
+			writeError(w, 500, "Ошибка формирования журнала: "+err.Error())
+			return
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			writeError(w, 500, "Не удалось записать журнал: "+err.Error())
+			return
+		}
+	}
+
+		writeJSON(w, 200, map[string]any{"saved": true})
+}
+
+// handleLoadAllSettings загружает ВСЕ настройки программы:
+// параметры конфигурации, почту, папки сохранения и журнал заявок.
+func (s *AppServer) handleLoadAllSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeError(w, 405, "требуется GET или POST")
+		return
+	}
+	s.settingsMu.Lock()
+	s.loadUserSettingsLocked()
+
+	result := map[string]any{
+		"params":       s.settings.Params,
+		"mail":         s.settings.Mail,
+		"workbookDir":  s.settings.WorkbookDir,
+		"etalonDir":    s.settings.EtalonDir,
+		"journalDir":   s.settings.JournalDir,
+	}
+
+	// Пытаемся загрузить журнал из папки, если задана
+	journalDir := strings.TrimSpace(s.settings.JournalDir)
+	if journalDir != "" {
+		path := filepath.Join(journalDir, "order-journal.json")
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			var data struct {
+				OrderJournal map[int]model.OrderJournalEntry `json:"orderJournal"`
+			}
+			if err := json.Unmarshal(raw, &data); err == nil {
+				result["orderJournal"] = data.OrderJournal
+				result["journalFound"] = true
+			}
+		}
+	}
+	s.settingsMu.Unlock()
+
+	writeJSON(w, 200, result)
 }
 
 // handleSaveJournal сохраняет журнал заявок (orderJournal) в JSON-файл

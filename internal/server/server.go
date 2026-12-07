@@ -377,6 +377,7 @@ func (s *AppServer) Handler() http.Handler {
 	mux.HandleFunc("/api/settings/save-all", s.handleSaveAllSettings)
 	mux.HandleFunc("/api/settings/save-journal", s.handleSaveJournal)
 	mux.HandleFunc("/api/settings/load-journal", s.handleLoadJournal)
+	mux.HandleFunc("/api/settings/load-all", s.handleLoadAllSettings)
 	mux.HandleFunc("/api/settings/mail-test", s.handleMailTest)
 	mux.HandleFunc("/api/settings/pick-folder", s.handlePickFolder)
 	mux.HandleFunc("/api/settings/pick-file", s.handlePickFile)
