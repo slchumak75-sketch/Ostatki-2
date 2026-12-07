@@ -494,7 +494,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete "variant-${{ matrix.suffix }}" --cleanup-tag -y || true
+          # Удаляем только релиз, но НЕ тэг (тэг — это ref, по которому запущен workflow;
+          # --cleanup-tag удаляет его и помечает запуск как неудачный, хотя релиз создаётся).
+          gh release delete "variant-${{ matrix.suffix }}" -y || true
           gh release create "variant-${{ matrix.suffix }}" \
             --target "${{ github.sha }}" \
             --title "Вариант ${{ matrix.suffix }} — ${{ matrix.design }}" \
