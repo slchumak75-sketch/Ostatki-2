@@ -434,6 +434,7 @@ jobs:
       matrix:
         include:
           - { suffix: "7.51", theme: islands,  design: "острова+" }
+          - { suffix: "7.53", theme: islands,  design: "острова+" }
 
     steps:
       - name: Клонирование репозитория
