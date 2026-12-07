@@ -1596,12 +1596,14 @@ body.col-resize-active * {
   cursor: pointer;
 }
 .journal-indicator.arrived {
-  background-color: #5fae77;
-  color: #ffffff !important;
+  background-color: #d7e3d9;
+  color: #2f6b3f !important;
+  border-color: #8fb095;
 }
 .journal-indicator.pending {
-  background-color: #cf5f5b;
-  color: #ffffff !important;
+  background-color: #eadada;
+  color: #8f3f3f !important;
+  border-color: #b08f8f;
 }
 .journal-indicator:hover {
   transform: scale(1.16);
