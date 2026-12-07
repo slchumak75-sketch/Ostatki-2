@@ -271,7 +271,8 @@ func (s *AppServer) handleSaveAllSettings(w http.ResponseWriter, r *http.Request
 	if req.Params != nil {
 		cp := *req.Params
 		s.settings.Params = &cp
-	} else if params != nil {
+	} else {
+		// оставить текущие параметры сервера, если клиент не прислал новые
 		cp := params
 		s.settings.Params = &cp
 	}
